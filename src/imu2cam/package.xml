@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>imu2cam</name>
+  <version>0.0.1</version>
+  <description>Transform IMU data into camera_color_optical_frame</description>
+  <maintainer email="you@todo.todo">you</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>Eigen3</depend>
+  <depend>tf2_eigen</depend>
+  <depend>rclcpp_components</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

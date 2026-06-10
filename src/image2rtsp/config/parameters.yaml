@@ -1,0 +1,127 @@
+/image2rtsp:
+   ros__parameters:
+      # Global RTSP server settings
+      port:             "8554"
+      local_only:       False     # True = rtsp://127.0.0.1:port (local only)
+                                 # False = rtsp://0.0.0.0:port (accessible from outside)
+      config_topic: "/robot/control/rtsp_config"
+      diag_log_interval_sec: 5.0   # 每 N 秒打印 RTSP 诊断汇总, 0=关闭
+
+      # Pipeline templates with configurable placeholders
+      # Available placeholders: {WIDTH}, {HEIGHT}, {FRAMERATE}, {BITRATE}, {DEVICE}
+
+      # default_pipeline_template: |
+      #                   ( appsrc name=imagesrc do-timestamp=true min-latency=0 max-latency=0 max-bytes=600 is-live=true block=false !
+      #                     queue max-size-buffers=4 leaky=downstream ! videoconvert n-threads=4 !
+      #                     videoscale n-threads=4 method=0 !
+      #                     video/x-raw, framerate={FRAMERATE}/1, width={WIDTH}, height={HEIGHT} !
+      #                     x264enc tune=zerolatency bitrate={BITRATE} threads=4 key-int-max=10 intra-refresh=true !
+      #                     video/x-h264, profile=high !
+      #                     rtph264pay name=pay0 pt=96 config-interval=1 )
+
+      # ==============================================================================
+      # 编码器选择: x264enc 软编 (CPU)
+      # 原因: AMD 7840HS / Radeon 780M VCN 在 mesa VAAPI 1.14 + gst-vaapi 1.20.1
+      # 组合下, 与 nomachine 等 GPU 编码进程抢 VCN 引擎时会周期性 stall (几百毫秒).
+      # x264enc 走 CPU, 完全独立, 双路 720p30 约 3-4 核, 7840HS 16 线程绰绰有余.
+      # 想切硬编看下面 vaapi 注释版本.
+      # ==============================================================================
+      # 关键参数:
+      # - appsrc format=time + C++ 端打 PTS (do-timestamp=false 避免 wall-clock 抖动)
+      # - queue max-size-buffers=8 leaky=downstream: 抗源端突发, 不轻易丢帧
+      # - x264enc tune=zerolatency speed-preset=veryfast: 低延迟 + CPU 友好
+      # - bframes=0: 禁用 B 帧, 解码端零等待
+      # - key-int-max=15: 约 0.75s 一个 IDR, 首连更快出画面
+      # - profile=baseline: 兼容性最好(手机 / 浏览器 / VLC), 解码压力小
+      # - rtph264pay mtu=1400 + aggregate-mode=zero-latency:
+      #   单 NAL 立刻发包, 不聚合, 减少 UDP burst 丢包
+      default_pipeline_template: |
+        ( appsrc name=imagesrc is-live=true do-timestamp=false format=time block=false max-bytes=0 max-buffers=8 ! 
+          queue max-size-buffers=8 leaky=downstream ! 
+          videoconvert ! videoscale ! 
+          video/x-raw,format=I420,width={WIDTH},height={HEIGHT} ! 
+          x264enc name=venc tune=zerolatency speed-preset=medium bitrate={BITRATE} key-int-max=15 intra-refresh=true bframes=0 threads=4 ! 
+          video/x-h264,profile=baseline ! 
+          h264parse config-interval=1 ! 
+          rtph264pay name=pay0 pt=96 config-interval=1 mtu=1400 aggregate-mode=zero-latency )
+
+      # ---- VAAPI 硬编版本 (备用, 想切回时把上面注释掉, 把下面解开即可) ----
+      # 注意: 与 nomachine 等 GPU 编码进程同时跑会抢 VCN 引擎, 出现周期性卡顿
+      # default_pipeline_template: |
+      #   ( appsrc name=imagesrc is-live=true do-timestamp=false format=time block=false max-bytes=0 max-buffers=8 ! 
+      #     queue max-size-buffers=8 leaky=downstream ! 
+      #     videoconvert ! videoscale ! 
+      #     video/x-raw,format=NV12,width={WIDTH},height={HEIGHT} ! 
+      #     vaapih264enc bitrate={BITRATE} rate-control=cbr tune=low-latency keyframe-period=60 ! 
+      #     video/x-h264,profile=main ! 
+      #     h264parse config-interval=1 ! 
+      #     rtph264pay name=pay0 pt=96 config-interval=1 mtu=1400 aggregate-mode=zero-latency )
+
+      # camera 直采(v4l2): 同样用 x264enc 软编
+      camera_pipeline_template: |
+        ( v4l2src device={DEVICE} ! 
+          image/jpeg, width={WIDTH}, height={HEIGHT}, framerate={FRAMERATE}/1 ! 
+          jpegdec ! 
+          videoconvert ! videoscale ! 
+          video/x-raw,format=I420,width={WIDTH},height={HEIGHT} ! 
+          queue max-size-buffers=8 leaky=downstream ! 
+          x264enc name=venc tune=zerolatency speed-preset=medium bitrate={BITRATE} key-int-max=15 intra-refresh=true bframes=0 threads=4 ! 
+          video/x-h264,profile=baseline ! 
+          h264parse config-interval=1 ! 
+          rtph264pay name=pay0 pt=96 config-interval=1 mtu=1400 aggregate-mode=zero-latency )
+
+      # Stream configurations
+      streams: ["main_camera", "secondary_camera"]
+      # streams: ["main_camera"]
+      # Stream 1: Main camera from ROS topic
+      streams.main_camera.channel_id:     1
+      streams.main_camera.source_type:    "topic"
+      streams.main_camera.topic:          "/camera/color/image_raw"
+      streams.main_camera.mountpoint:     "/stream"
+      streams.main_camera.compressed:     False
+      streams.main_camera.is_save:        False
+      streams.main_camera.record_mode:    "mp4"     # "jpeg" 保存图片序列, "mp4" 保存视频文件
+      streams.main_camera.qos_depth:      10
+      # Resolution and encoding settings for main camera
+      streams.main_camera.width:          1280
+      streams.main_camera.height:         720
+      streams.main_camera.framerate:      20
+      streams.main_camera.bitrate:        2000
+
+
+      streams.secondary_camera.channel_id:     2
+      streams.secondary_camera.source_type:    "topic"
+      streams.secondary_camera.topic:          "/camera/rgb/image_raw"
+      streams.secondary_camera.mountpoint:     "/stream2"
+      streams.secondary_camera.compressed:     False
+      streams.secondary_camera.is_save:        False
+      streams.secondary_camera.record_mode:    "mp4"     # "jpeg" 保存图片序列, "mp4" 保存视频文件
+      streams.secondary_camera.qos_depth:      10
+      # Resolution and encoding settings for main camera
+      streams.secondary_camera.width:          1280
+      streams.secondary_camera.height:         720
+      streams.secondary_camera.framerate:      20
+      streams.secondary_camera.bitrate:        2000
+
+      # # Stream 2: Secondary camera from /dev/video8
+      # streams.secondary_camera.source_type:    "camera"
+      # streams.secondary_camera.device:         "/dev/video8"
+      # streams.secondary_camera.mountpoint:     "/stream2"
+      # streams.secondary_camera.compressed:     False
+      # streams.secondary_camera.is_save:        False
+      # streams.secondary_camera.qos_depth:      10
+      # # Resolution and encoding settings for secondary camera
+      # streams.secondary_camera.width:          1280
+      # streams.secondary_camera.height:         720
+      # streams.secondary_camera.framerate:      30
+      # streams.secondary_camera.bitrate:        4000
+
+      # 软编码：x264enc
+      # Intel：vaapih264enc  
+      # NVIDIA：nvh264enc 或 nvenc
+      # AMD：v4l2h264enc
+
+      # Notice: By adding 'videorate' plugin, framerate in pipeline can now actively drop 
+      # frames to match the specified framerate, even if ROS topic frequency is higher.
+      # For camera sources, framerate should match camera capability to avoid "503 Service Unavailable"
+      

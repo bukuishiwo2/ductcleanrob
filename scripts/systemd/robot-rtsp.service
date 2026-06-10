@@ -1,0 +1,24 @@
+[Unit]
+Description=ROS 2 Robot Startup Service
+After=network-online.target multi-user.target 
+
+[Service]
+Type=simple
+
+User=root
+WorkingDirectory=/data/ductcleanrob/
+
+# 设置 XDG_RUNTIME_DIR 环境变量
+Environment="XDG_RUNTIME_DIR=/run/user/0"
+
+ExecStart=/data/ductcleanrob/scripts/robot-rtsp.sh
+
+Restart=on-failure
+RestartSec=5
+
+StandardOutput=journal
+StandardError=journal
+
+
+[Install]
+WantedBy=multi-user.target

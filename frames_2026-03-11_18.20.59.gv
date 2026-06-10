@@ -1,0 +1,20 @@
+digraph G {
+"map" -> "odom"[label=" Broadcaster: default_authority\nAverage rate: 20.247\nBuffer length: 4.05\nMost recent transform: 1773224459.988243\nOldest transform: 1773224455.938231\n"];
+"odom" -> "base_footprint"[label=" Broadcaster: default_authority\nAverage rate: 27.487\nBuffer length: 4.038\nMost recent transform: 1773224459.76737\nOldest transform: 1773224455.72912\n"];
+"camera_depth_frame" -> "camera_color_frame"[label=" Broadcaster: default_authority\nAverage rate: 30.427\nBuffer length: 4.043\nMost recent transform: 1773224459.871668\nOldest transform: 1773224455.829147\n"];
+"camera_link" -> "camera_depth_frame"[label=" Broadcaster: default_authority\nAverage rate: 30.427\nBuffer length: 4.043\nMost recent transform: 1773224459.871668\nOldest transform: 1773224455.829147\n"];
+"camera_color_frame" -> "camera_color_optical_frame"[label=" Broadcaster: default_authority\nAverage rate: 30.427\nBuffer length: 4.043\nMost recent transform: 1773224459.871668\nOldest transform: 1773224455.829147\n"];
+"camera_depth_frame" -> "camera_depth_optical_frame"[label=" Broadcaster: default_authority\nAverage rate: 30.427\nBuffer length: 4.043\nMost recent transform: 1773224459.871668\nOldest transform: 1773224455.829147\n"];
+"base_link" -> "camera_link"[label=" Broadcaster: default_authority\nAverage rate: 10000.0\nBuffer length: 0.0\nMost recent transform: 0.0\nOldest transform: 0.0\n"];
+"base_link" -> "wheel_1"[label=" Broadcaster: default_authority\nAverage rate: 10.25\nBuffer length: 4.0\nMost recent transform: 1773224459.882106\nOldest transform: 1773224455.882036\n"];
+"base_footprint" -> "base_link"[label=" Broadcaster: default_authority\nAverage rate: 10000.0\nBuffer length: 0.0\nMost recent transform: 0.0\nOldest transform: 0.0\n"];
+"base_link" -> "wheel_2"[label=" Broadcaster: default_authority\nAverage rate: 10.25\nBuffer length: 4.0\nMost recent transform: 1773224459.882106\nOldest transform: 1773224455.882036\n"];
+"base_link" -> "wheel_3"[label=" Broadcaster: default_authority\nAverage rate: 10.25\nBuffer length: 4.0\nMost recent transform: 1773224459.882106\nOldest transform: 1773224455.882036\n"];
+"base_link" -> "wheel_4"[label=" Broadcaster: default_authority\nAverage rate: 10.25\nBuffer length: 4.0\nMost recent transform: 1773224459.882106\nOldest transform: 1773224455.882036\n"];
+"base_link" -> "imu_link"[label=" Broadcaster: default_authority\nAverage rate: 10000.0\nBuffer length: 0.0\nMost recent transform: 0.0\nOldest transform: 0.0\n"];
+"base_link" -> "laser_link"[label=" Broadcaster: default_authority\nAverage rate: 10000.0\nBuffer length: 0.0\nMost recent transform: 0.0\nOldest transform: 0.0\n"];
+edge [style=invis];
+ subgraph cluster_legend { style=bold; color=black; label ="view_frames Result";
+"Recorded at time: 1773224459.89646"[ shape=plaintext ] ;
+}->"map";
+}

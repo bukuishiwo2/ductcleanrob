@@ -1,0 +1,47 @@
+﻿sbus_serial:
+  ros__parameters:
+    port: "/dev/ttyUSB_sbus"
+    refresh_rate_hz: 50
+    # rxMinValue: 172
+    # rxMaxValue: 1811
+    rxMinValue: 172
+    rxMaxValue: 1811
+    outMinValue: 0
+    outMaxValue: 255
+    silentOnFailsafe: false
+
+robot_control:
+  ros__parameters:
+    light_relay_port: "/dev/ttyUSB_Relay"
+    debug: false
+    is_open_fan: false
+
+tcp_data_node:
+  ros__parameters:
+    tcp_port: 8888
+    tcp_host: "0.0.0.0"
+    debug: false
+
+sbus_channel_publisher:
+  ros__parameters:
+    # 要发布的目标通道列表
+    target_channels: [3, 4, 6, 8, 13]
+    
+    # 通道功能映射 (通道号: 功能名称)
+    channel_name_mappings: 
+      3: "gimbal_pitch"      # 云台上下转动
+      4: "gimbal_yaw"        # 云台左右转动  
+      6: "arm_mode"          # 机械臂自动/手动开关
+      8: "hollow_motor_left" # 中空电机左转开关
+      13: "hollow_motor_right" # 中空电机右转开关
+    
+    # 发布选项
+    publish_gimbal: true       # 发布云台归一化值 (-1.0-1.0)
+    publish_switch: true       # 发布开关布尔值 (false/true)
+    
+    # 话题前缀
+    topic_prefix: "sbus"       # 最终话题: /sbus/{功能名}/{数据类型}
+app_alive_check:
+  ros__parameters:
+    tcp_topic: "/tcp"
+    app_alive_topic: "/app_alive"

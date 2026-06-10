@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>ductcleanrob_description</name>
+  <version>0.0.0</version>
+  <description>TODO: Package description</description>
+  <maintainer email="yuxxx@todo.todo">yuxxx</maintainer>
+  <license>TODO: License declaration</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <!-- 发布 robot_description 参数 -->
+  <depend>robot_state_publisher</depend>
+
+  <!-- spawn_entity.py 所在包 -->
+  <depend>gazebo_ros</depend>
+
+  <!-- 如果你在 launch 里用 RViz -->
+  <depend>rviz2</depend>
+
+  <!-- 如果你在 launch 里用 joint_state_publisher_gui -->
+  <depend>joint_state_publisher_gui</depend>
+  <depend>joint_state_publisher</depend>
+  
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

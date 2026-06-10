@@ -1,0 +1,1084 @@
+/**
+ * @file map_obstacle_unified.cpp
+ * @brief 统一的地图障碍检测与避障决策节点 - 第一阶段重构实现
+ * 
+ * ============================================================================
+ * 实现说明
+ * ============================================================================
+ * 
+ * 本文件实现了地图障碍检测与避障决策的完整功能，是第一阶段重构的核心成果。
+ * 
+ * 核心改进：
+ * 1. 完全去除 operation_mode 依赖 - 不再根据模式决定检测范围和计算侧面
+ * 2. 始终计算左右两侧通行宽度 - 提供完整的通行能力评估
+ * 3. 纯几何的推荐方向决策 - 基于通行宽度选择最优方向
+ * 4. 职责单一化 - 只负责检测和决策，不管理SLAM和业务模式
+ * 
+ * 主要函数说明：
+ * - start(): 主入口，始终运行检测
+ * - processObstacleDetection(): 检测流程编排
+ * - evaluatePassability(): 评估左右通行能力（核心改进）
+ * - determineRecommendedDirection(): 推荐避障方向（核心改进）
+ * - updateAvoidanceStateMachine(): 状态机管理
+ * 
+ * 复用的原有算法：
+ * - findObstaclesInFrontRect(): 前方矩形ROI障碍检测
+ * - findMinDistanceObstacle(): 最近障碍点查找
+ * - pickFrontEdgeObstacle(): 障碍物侧面分类
+ * 
+ * ============================================================================
+ */
+
+#include "obstacle_dect/map_obstacle_unified.hpp"
+#include <cmath>
+#include <limits>
+
+namespace ductcleanrob_explore
+{
+
+// ============================================================================
+// 构造函数和析构函数
+// ============================================================================
+
+/**
+ * @brief 构造函数：初始化节点参数、订阅/发布、定时器
+ * 
+ * 初始化流程：
+ * 1. 初始化TF监听器
+ * 2. 声明并读取ROS参数
+ * 3. 创建发布器（包括新的AvoidanceDecision）
+ * 4. 创建订阅器（不包括operation_mode和robot_control）
+ * 5. 创建定时器（检测定时器和发布定时器）
+ * 6. 打开调试CSV文件（如果debug模式开启）
+ */
+
+MapObstacleUnified::MapObstacleUnified()
+    : Node("map_obstacle_unified_node"),
+      avoidance_phase_(Phase::NORMAL),
+      odom_info_lost_(false),
+      odom_info_init_(false),
+      obstacle_count_(0),
+      odom_x_(0.0),
+      odom_y_(0.0),
+      left_min_dist_(0.0),
+      right_min_dist_(0.0),
+      front_obs_min_dist_(999.0),
+      avoiding_start_odom_x_(0.0),
+      avoiding_start_odom_y_(0.0),
+      current_obstacle_x_(0.0),
+      current_obstacle_y_(0.0),
+      current_obstacle_width_(0.0),
+      R_L_(0.6)
+{
+    // 初始化 TF
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
+    tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_buffer_);
+
+    // 声明参数
+    this->declare_parameter("map_topic", "grid_prob_map");
+    this->declare_parameter("rect_length", 2.0);
+    this->declare_parameter("rect_left_width", 0.1);
+    this->declare_parameter("rect_right_width", 0.30);
+    this->declare_parameter("occ_thresh", 40);
+    this->declare_parameter("stride", 1);
+    this->declare_parameter("filter_obstacle_points", 15);
+    this->declare_parameter("frequency", 10.0);
+    this->declare_parameter("min_dist", 0.32);
+    this->declare_parameter("robot_length", 0.60);
+    this->declare_parameter("robot_whole_length", 0.95);
+    this->declare_parameter("robot_width", 0.45);
+    this->declare_parameter("safety_margin", 0.03);
+    this->declare_parameter("width_diff_threshold", 0.2);
+    this->declare_parameter("debug", false);
+    this->declare_parameter("obstacle_count_topic", "obstacle_count");
+
+    // 读取参数
+    this->get_parameter("map_topic", map_topic_);
+    this->get_parameter("rect_length", rect_length_);
+    this->get_parameter("rect_left_width", rect_left_width_);
+    this->get_parameter("rect_right_width", rect_right_width_);
+    this->get_parameter("occ_thresh", occ_thresh_);
+    this->get_parameter("stride", stride_);
+    this->get_parameter("filter_obstacle_points", filter_obstacle_points_);
+    this->get_parameter("frequency", frequency_);
+    this->get_parameter("min_dist", min_dist_);
+    this->get_parameter("robot_length", robot_length_);
+    this->get_parameter("robot_whole_length", robot_whole_length_);
+    this->get_parameter("robot_width", robot_width_);
+    this->get_parameter("safety_margin", safety_margin_);
+    this->get_parameter("width_diff_threshold", width_diff_threshold_);
+    this->get_parameter("debug", debug_);
+    this->get_parameter("obstacle_count_topic", obstacle_count_topic_);
+
+    robot_left_width_ = rect_left_width_;
+    robot_right_width_ = rect_right_width_;
+    R_L_ = robot_length_;
+
+    auto qos = rclcpp::QoS(rclcpp::KeepLast(10));
+
+    // 创建发布器
+    front_obs_pub_ = create_publisher<visualization_msgs::msg::Marker>(
+        "map_obstacle_dect/front_obstacles", qos);
+    map_obs_pt_pub_ = create_publisher<obstacle_dect_msgs::msg::MapObstaclePoint>(
+        "map_obstacle_dect/front_obstacles_point", qos);
+    local_obstacles_info_pub_ = create_publisher<obstacle_dect_msgs::msg::LocalObstaclesInfo>(
+        "map/local_obstacles_info", qos);
+    avoidance_decision_pub_ = create_publisher<obstacle_dect_msgs::msg::AvoidanceDecision>(
+        "avoidance/decision", qos);
+    obstacle_count_pub_ = create_publisher<std_msgs::msg::Int32>(
+        obstacle_count_topic_, qos);
+
+    // 创建订阅器
+    map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+        map_topic_, qos,
+        std::bind(&MapObstacleUnified::mapCallback, this, std::placeholders::_1));
+    odom_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+        "rtabmap/odom", qos,
+        std::bind(&MapObstacleUnified::odomCallback, this, std::placeholders::_1));
+    rtabOdom_sub_ = create_subscription<rtabmap_msgs::msg::OdomInfo>(
+        "odom_info", qos,
+        std::bind(&MapObstacleUnified::rtabOdomInfoCallback, this, std::placeholders::_1));
+    obstacle_info_sub_ = create_subscription<obstacle_dect_msgs::msg::ObstacleInfo>(
+        "sidesObsMinDist", qos,
+        std::bind(&MapObstacleUnified::obstacleInfoCallback, this, std::placeholders::_1));
+    arm_clean_info_sub_ = create_subscription<obstacle_dect_msgs::msg::ArmCleanInfo>(
+        "arm_clean_info", qos,
+        std::bind(&MapObstacleUnified::armCleanInfoCallback, this, std::placeholders::_1));
+
+    // 创建定时器
+    auto detection_period = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::duration<double>(1.0 / frequency_));
+    detection_timer_ = this->create_wall_timer(
+        detection_period,
+        std::bind(&MapObstacleUnified::detectionTimerCallback, this));
+    
+    auto publish_period = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::duration<double>(1.0 / 30.0));
+    publish_timer_ = this->create_wall_timer(
+        publish_period,
+        std::bind(&MapObstacleUnified::publishTimerCallback, this));
+
+    if (debug_) {
+        obstacles_point_csv_file_.open("/data/ductcleanrob/src/data/map_obstacles_unified.csv", std::ios::app);
+        if (!obstacles_point_csv_file_.is_open()) {
+            RCLCPP_WARN(this->get_logger(), "Unable to open CSV file");
+        } else {
+            if (obstacles_point_csv_file_.tellp() == 0) {
+                obstacles_point_csv_file_ << "time,map_pt_x,map_pt_y,base_pt_x,base_pt_y,distance" << std::endl;
+            }
+        }
+    }
+
+    RCLCPP_INFO(this->get_logger(), "MapObstacleUnified (Phase 1) initialized! 🚀");
+}
+
+/**
+ * @brief 析构函数：清理资源
+ * 
+ * 关闭调试CSV文件（如果已打开）
+ */
+MapObstacleUnified::~MapObstacleUnified()
+{
+    if (debug_ && obstacles_point_csv_file_.is_open()) {
+        obstacles_point_csv_file_.close();
+    }
+    RCLCPP_INFO(this->get_logger(), "MapObstacleUnified destroyed");
+}
+
+// ============================================================================
+// 回调函数实现
+// ============================================================================
+
+/**
+ * @brief 地图回调：缓存最新的占用栅格地图
+ * 
+ * @param map 占用栅格地图消息（来自RTAB-Map）
+ */
+void MapObstacleUnified::mapCallback(const nav_msgs::msg::OccupancyGrid::SharedPtr map)
+{
+    map_ = map;
+}
+
+/**
+ * @brief 里程计回调：更新当前机器人位置
+ * 
+ * 用于判断机器人是否已通过障碍物（避障结束条件）
+ * 
+ * @param msg 里程计消息
+ */
+void MapObstacleUnified::odomCallback(const nav_msgs::msg::Odometry::SharedPtr msg)
+{
+    odom_x_ = msg->pose.pose.position.x;
+    odom_y_ = msg->pose.pose.position.y;
+}
+
+/**
+ * @brief RTAB-Map里程计状态回调：监控里程计是否丢失
+ * 
+ * 里程计丢失时记录警告日志。
+ * 注：RTAB-Map重置应由外部专门模块管理，本节点不再负责。
+ * 
+ * @param msg RTAB-Map里程计状态消息
+ */
+void MapObstacleUnified::rtabOdomInfoCallback(const rtabmap_msgs::msg::OdomInfo::SharedPtr msg)
+{
+    odom_info_lost_ = msg->lost;
+    odom_info_init_ = true;
+    
+    // 里程计丢失时记录日志（RTAB-Map重置由外部管理）
+    if (odom_info_lost_) {
+        RCLCPP_WARN_THROTTLE(this->get_logger(), *get_clock(), 5000, 
+            "RTAB-Map odometry lost! Consider resetting SLAM.");
+    }
+}
+
+/**
+ * @brief 左右侧障碍距离回调：更新激光雷达检测的侧向障碍距离
+ * 
+ * 第一阶段改进：始终更新左右侧距离，不再依赖operation_mode判断。
+ * 这些距离用于计算左右两侧的可通过宽度。
+ * 
+ * @param msg 左右侧障碍距离消息（来自laser_warning_node）
+ */
+void MapObstacleUnified::obstacleInfoCallback(const obstacle_dect_msgs::msg::ObstacleInfo::SharedPtr msg)
+{
+    // 第一阶段改进：始终更新左右侧距离，不再依赖operation_mode
+    left_min_dist_ = msg->left_obs_min_dist;
+    right_min_dist_ = msg->right_obs_min_dist;
+    front_obs_min_dist_ = msg->front_obs_min_dist;  // 保存前方激光雷达距离，用于兜底保护
+    
+    RCLCPP_INFO(this->get_logger(),
+        "[MapObstacleUnified][ObstacleInfo] left_min_dist=%.3fm, right_min_dist=%.3fm, front_obs=%.3fm, front_stop=%.3fm",
+        left_min_dist_, right_min_dist_, front_obs_min_dist_, msg->front_stop_min_dist);
+}
+
+/**
+ * @brief 机械臂状态回调：根据旋转圈数动态切换机器人有效长度
+ * 
+ * 机械臂旋转2圈时，机器人整体占用更长空间，需使用robot_whole_length_；
+ * 否则使用基础长度robot_length_。
+ * R_L_用于判断避障结束时机器人是否已完全通过障碍物。
+ * 
+ * @param msg 机械臂清洁信息消息
+ */
+void MapObstacleUnified::armCleanInfoCallback(const obstacle_dect_msgs::msg::ArmCleanInfo::SharedPtr msg)
+{
+    double old_R_L = R_L_;
+    if (msg->rotation_counts == 2) {
+        R_L_ = robot_whole_length_;  // 机械臂展开，使用完整长度
+    } else {
+        R_L_ = robot_length_;        // 机械臂收起，使用基础长度
+    }
+    
+    if (old_R_L != R_L_) {
+        RCLCPP_INFO(this->get_logger(),
+            "[MapObstacleUnified][ArmCleanInfo] rotation_counts=%d, R_L changed: %.3fm -> %.3fm",
+            msg->rotation_counts, old_R_L, R_L_);
+    }
+}
+
+/**
+ * @brief 检测定时器回调：按频率触发障碍物检测
+ */
+void MapObstacleUnified::detectionTimerCallback()
+{
+    start();
+}
+
+/**
+ * @brief 发布定时器回调：定时发布状态（预留）
+ */
+void MapObstacleUnified::publishTimerCallback()
+{
+    // 定时发布逻辑（如需要）
+}
+
+
+// ========== 核心功能实现 ==========
+
+/**
+ * @brief 主入口：始终运行检测，不依赖外部模式控制
+ * 
+ * 第一阶段改进：
+ * - 移除 auto_mode 依赖
+ * - 移除 RTAB-Map 启停管理（应由专门模块负责）
+ * - 始终输出避障决策，由控制层决定是否采纳
+ */
+void MapObstacleUnified::start()
+{
+    if (!map_ || map_->data.empty()) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "Map not ready");
+        return;
+    }
+    
+    processObstacleDetection();
+}
+
+void MapObstacleUnified::processObstacleDetection()
+{
+    RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][Detection] Starting obstacle detection cycle");
+    
+    std::vector<geometry_msgs::msg::Point> obstacles;
+    bool findObstacles = findObstaclesInFrontRect(
+        rect_length_, robot_left_width_, robot_right_width_,
+        obstacles, occ_thresh_, stride_);
+    
+    RCLCPP_INFO(this->get_logger(),
+        "[MapObstacleUnified][Detection] findObstacles=%s, obstacle_count=%zu, filter_threshold=%d",
+        findObstacles ? "true" : "false", obstacles.size(), filter_obstacle_points_);
+    
+    if (findObstacles) {
+        visualizeFrontRectObstacles(obstacles, rect_length_, robot_left_width_, robot_right_width_);
+        
+        if (obstacles.size() <= static_cast<size_t>(filter_obstacle_points_)) {
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][Detection] Too few obstacles (%zu <= %d), treating as no obstacle",
+                obstacles.size(), filter_obstacle_points_);
+            updateAvoidanceStateMachine(false, 0., 0., 0., Side::UNKNOWN);
+            return;
+        }
+        
+        // 第一阶段改进：使用pickFrontEdgeObstacle获取障碍物侧面分类
+        geometry_msgs::msg::Point chosen_pt;
+        Side obstacle_side = Side::UNKNOWN;
+        pickFrontEdgeObstacle(obstacles, chosen_pt, obstacle_side);
+        
+        RCLCPP_INFO(this->get_logger(),
+            "[MapObstacleUnified][Detection] Obstacle side classification: %d (0=UNKNOWN, 1=LEFT, 2=RIGHT, 3=MIXED)",
+            static_cast<int>(obstacle_side));
+        
+        // 保留原有的最近点算法
+        geometry_msgs::msg::Point min_map_pt, min_base_pt;
+        float obstacle_width;
+        if (findMinDistanceObstacle(obstacles, min_map_pt, min_base_pt, obstacle_width)) {
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][Detection] Min obstacle found: base_pt(x=%.3f, y=%.3f), width=%.3f, distance=%.3f",
+                min_base_pt.x, min_base_pt.y, obstacle_width,
+                float(std::hypot(min_base_pt.x, min_base_pt.y)));
+            
+            visualizeMinDistancePoint(min_map_pt);
+            
+            publishMapObstaclePoint(
+                true,
+                min_map_pt.x, min_map_pt.y,
+                min_base_pt.x, min_base_pt.y,
+                float(std::hypot(min_base_pt.x, min_base_pt.y)),
+                obstacle_width);
+            
+            updateAvoidanceStateMachine(
+                true,
+                min_base_pt.x,
+                min_base_pt.y,
+                obstacle_width,
+                obstacle_side);
+        } else {
+            RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][Detection] findMinDistanceObstacle failed");
+            updateAvoidanceStateMachine(false, 0., 0., 0., Side::UNKNOWN);
+        }
+    } else {
+        RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][Detection] No obstacles found in front rect");
+        visualizeFrontRectObstacles({}, rect_length_, robot_left_width_, robot_right_width_);
+        updateAvoidanceStateMachine(false, 0., 0., 0., Side::UNKNOWN);
+    }
+}
+
+/**
+ * @brief 第一阶段核心改进：评估左右两侧通行能力
+ */
+void MapObstacleUnified::evaluatePassability(
+    double obstacle_y,
+    double /* obstacle_width */,  // 未使用，预留给第二阶段
+    bool& left_passable,
+    bool& right_passable,
+    float& left_passable_width,
+    float& right_passable_width)
+{
+    // 第一阶段改进：始终计算左右两侧
+    left_passable_width = left_min_dist_ - obstacle_y - safety_margin_;
+    right_passable_width = right_min_dist_ + obstacle_y + safety_margin_;
+    
+    left_passable = (left_passable_width > robot_width_);
+    right_passable = (right_passable_width > robot_width_);
+    
+    RCLCPP_INFO(this->get_logger(),
+        "[MapObstacleUnified][Passability] obstacle_y=%.3f, left_min_dist=%.3f, right_min_dist=%.3f",
+        obstacle_y, left_min_dist_, right_min_dist_);
+    RCLCPP_INFO(this->get_logger(),
+        "[MapObstacleUnified][Passability] left_width=%.3f(%s), right_width=%.3f(%s), robot_width=%.3f, safety=%.3f",
+        left_passable_width, left_passable ? "PASS" : "BLOCK",
+        right_passable_width, right_passable ? "PASS" : "BLOCK",
+        robot_width_, safety_margin_);
+}
+
+/**
+ * @brief 第一阶段核心改进：确定推荐避障方向
+ * 
+ * 完全基于几何评估，不依赖operation_mode
+ * 
+ * 改进逻辑（左右都可绕时）：
+ * 根据雷达扫描距离判断小车位置：
+ * - 距离左侧近（left_min_dist < right_min_dist）-> 往左绕
+ * - 距离右侧近（right_min_dist < left_min_dist）-> 往右绕
+ */
+uint8_t MapObstacleUnified::determineRecommendedDirection(
+    bool left_passable,
+    bool right_passable,
+    float left_passable_width,
+    float right_passable_width)
+{
+    using AD = obstacle_dect_msgs::msg::AvoidanceDecision;
+    
+    // 规则1：左右都不可绕 -> 掉头
+    if (!left_passable && !right_passable) {
+        RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][Direction] Both sides blocked -> UTURN required");
+        return AD::DIRECTION_UTURN;
+    }
+    
+    // 规则2：只有左侧可绕
+    if (left_passable && !right_passable) {
+        RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][Direction] Only left passable -> LEFT");
+        return AD::DIRECTION_LEFT;
+    }
+    
+    // 规则3：只有右侧可绕
+    if (!left_passable && right_passable) {
+        RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][Direction] Only right passable -> RIGHT");
+        return AD::DIRECTION_RIGHT;
+    }
+    
+    // 规则4：左右都可绕 -> 根据雷达距离判断小车位置
+    if (left_passable && right_passable) {
+        // 根据雷达扫描距离判断：距离哪侧近就往哪侧绕
+        if (left_min_dist_ < right_min_dist_ ) {
+            // 距离左侧近，往左绕
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][Direction] Both passable, closer to LEFT wall (L=%.2fm, R=%.2fm) -> LEFT",
+                left_min_dist_, right_min_dist_);
+            return AD::DIRECTION_LEFT;
+        } else {
+            // 距离右侧近或相等，往右绕
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][Direction] Both passable, closer to RIGHT wall (L=%.2fm, R=%.2fm) -> RIGHT",
+                left_min_dist_, right_min_dist_);
+            return AD::DIRECTION_RIGHT;
+        }
+    }
+    
+    return AD::DIRECTION_NONE;
+}
+
+/**
+ * @brief 避障状态机更新逻辑
+ * 
+ * 第一阶段改进：不依赖operation_mode进行状态判断
+ * 
+ * 兜底保护：如果激光雷达检测到近距离障碍物（front_obs_min_dist < 0.8m），
+ * 即使地图检测未触发，也强制触发避障，防止地图更新延迟导致碰撞
+ */
+void MapObstacleUnified::updateAvoidanceStateMachine(
+    bool obstacle_detected,
+    double obstacle_x,
+    double obstacle_y,
+    double obstacle_width,
+    Side obstacle_side)
+{
+    RCLCPP_INFO(this->get_logger(),
+        "[MapObstacleUnified][StateMachine] Current phase=%d (0=NORMAL, 1=AVOIDING, 2=RESUME), obstacle_detected=%s, laser_front=%.3fm",
+        static_cast<int>(avoidance_phase_), obstacle_detected ? "true" : "false", front_obs_min_dist_);
+    
+    // 激光雷达兜底保护：即使地图检测失败，也要检查激光雷达
+    const double laser_emergency_dist = 0.8;  // 激光雷达紧急触发距离（m）
+    bool laser_emergency = (front_obs_min_dist_ < laser_emergency_dist && front_obs_min_dist_ > 0.01);
+    
+    if (laser_emergency && !obstacle_detected) {
+        // 地图检测失败，但激光雷达检测到近距离障碍物
+        RCLCPP_WARN(this->get_logger(),
+            "[MapObstacleUnified][StateMachine] *** LASER EMERGENCY *** Map detection failed, but laser detected obstacle at %.3fm",
+            front_obs_min_dist_);
+        
+        // 使用激光雷达数据作为兜底，假设障碍物在正前方
+        obstacle_detected = true;
+        obstacle_x = front_obs_min_dist_;
+        obstacle_y = 0.0;  // 假设在中间
+        obstacle_width = 0.2;  // 假设宽度
+        obstacle_side = Side::CENTER;
+    }
+    
+    if (!obstacle_detected) {
+        // 无障碍分支
+        RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][StateMachine] No obstacle detected");
+        
+        if (avoidance_phase_ == Phase::AVOIDING) {
+            double running_odom = odom_x_ - avoiding_start_odom_x_;
+            double required_distance = R_L_ + current_obstacle_width_ + 0.1;
+            
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][StateMachine] AVOIDING phase: running_odom=%.3f, required=%.3f (R_L=%.3f + width=%.3f + 0.1)",
+                running_odom, required_distance, R_L_, current_obstacle_width_);
+            
+            if (std::fabs(running_odom) > required_distance) {
+                avoidance_phase_ = Phase::RESUME;
+                RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][StateMachine] Obstacle passed, entering RESUME");
+                publishAvoidanceDecision(false, false, false, 0, 0, 0., 0., 0., 0., 0., false, false);
+                publishLocalObstaclesInfo(0., 0., 0., 0., false);
+            }
+        } else if (avoidance_phase_ == Phase::RESUME) {
+            avoidance_phase_ = Phase::NORMAL;
+            RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][StateMachine] Returning to NORMAL");
+            publishAvoidanceDecision(false, false, false, 0, 0, 0., 0., 0., 0., 0., false, false);
+            publishLocalObstaclesInfo(0., 0., 0., 0., false);
+        } else if (avoidance_phase_ == Phase::NORMAL) {
+            publishAvoidanceDecision(false, false, false, 0, 0, 0., 0., 0., 0., 0., false, false);
+            publishLocalObstaclesInfo(0., 0., 0., 0., false);
+        }
+    } else {
+        // 有障碍分支
+        RCLCPP_INFO(this->get_logger(),
+            "[MapObstacleUnified][StateMachine] Obstacle detected: x=%.3f, y=%.3f, width=%.3f, min_dist=%.3f, laser_front=%.3f",
+            obstacle_x, obstacle_y, obstacle_width, min_dist_, front_obs_min_dist_);
+        
+        // 触发条件1: 地图检测到障碍物且距离小于阈值
+        bool map_trigger = (obstacle_x < min_dist_);
+        
+        // 触发条件2: 激光雷达检测到近距离障碍物（兜底保护）
+        // 防止地图更新延迟导致碰撞
+        const double laser_emergency_dist = 0.8;  // 激光雷达紧急触发距离（m）
+        bool laser_trigger = (front_obs_min_dist_ < laser_emergency_dist);
+        
+        if ((map_trigger || laser_trigger) && avoidance_phase_ == Phase::NORMAL) {
+            // 触发避障
+            if (map_trigger) {
+                RCLCPP_INFO(this->get_logger(),
+                    "[MapObstacleUnified][StateMachine] *** TRIGGERING AVOIDANCE (MAP) *** obstacle_x(%.3f) < min_dist(%.3f)",
+                    obstacle_x, min_dist_);
+            }
+            if (laser_trigger) {
+                RCLCPP_WARN(this->get_logger(),
+                    "[MapObstacleUnified][StateMachine] *** TRIGGERING AVOIDANCE (LASER EMERGENCY) *** front_obs(%.3f) < emergency_dist(%.3f)",
+                    front_obs_min_dist_, laser_emergency_dist);
+            }
+            
+            obstacle_count_++;
+            std_msgs::msg::Int32 count_msg;
+            count_msg.data = obstacle_count_;
+            obstacle_count_pub_->publish(count_msg);
+            
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][StateMachine] Obstacle count: %d", obstacle_count_);
+            
+            avoidance_phase_ = Phase::AVOIDING;
+            avoiding_start_odom_x_ = odom_x_;
+            avoiding_start_odom_y_ = odom_y_;
+            current_obstacle_x_ = obstacle_x;
+            current_obstacle_y_ = obstacle_y;
+            current_obstacle_width_ = obstacle_width;
+            
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][StateMachine] Saved avoidance start: odom_x=%.3f, odom_y=%.3f",
+                avoiding_start_odom_x_, avoiding_start_odom_y_);
+            
+            // 第一阶段核心改进：评估左右通行能力
+            bool left_passable, right_passable;
+            float left_passable_width, right_passable_width;
+            evaluatePassability(
+                obstacle_y, obstacle_width,
+                left_passable, right_passable,
+                left_passable_width, right_passable_width);
+            
+            // 第一阶段核心改进：确定推荐方向
+            uint8_t recommended_direction = determineRecommendedDirection(
+                left_passable, right_passable,
+                left_passable_width, right_passable_width);
+            
+            bool uturn_required = (recommended_direction == 
+                obstacle_dect_msgs::msg::AvoidanceDecision::DIRECTION_UTURN);
+            
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][StateMachine] Decision: direction=%d (0=NONE, 1=LEFT, 2=RIGHT, 3=UTURN), uturn_required=%s",
+                recommended_direction, uturn_required ? "true" : "false");
+            
+            publishAvoidanceDecision(
+                true, true, uturn_required,
+                static_cast<uint8_t>(obstacle_side),
+                recommended_direction,
+                obstacle_x, obstacle_y, obstacle_width,
+                left_passable_width, right_passable_width,
+                left_passable, right_passable);
+            
+            // 保留兼容性：发布LocalObstaclesInfo
+            float local_througth_width = 0.0;
+            if (recommended_direction == obstacle_dect_msgs::msg::AvoidanceDecision::DIRECTION_LEFT) {
+                local_througth_width = left_passable_width;
+            } else if (recommended_direction == obstacle_dect_msgs::msg::AvoidanceDecision::DIRECTION_RIGHT) {
+                local_througth_width = right_passable_width;
+            }
+            
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][StateMachine] Publishing LocalObstaclesInfo: local_througth_width=%.3f",
+                local_througth_width);
+            
+            publishLocalObstaclesInfo(
+                obstacle_x, obstacle_y, obstacle_width,
+                local_througth_width, true);
+            
+        } else if (avoidance_phase_ == Phase::AVOIDING) {
+            double running_odom = odom_x_ - avoiding_start_odom_x_;
+            double required_distance = R_L_ + current_obstacle_width_ + 0.1;
+            
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][StateMachine] Still AVOIDING: running_odom=%.3f, required=%.3f",
+                running_odom, required_distance);
+            
+            if (std::fabs(running_odom) > required_distance) {
+                avoidance_phase_ = Phase::RESUME;
+                RCLCPP_INFO(this->get_logger(), "[MapObstacleUnified][StateMachine] Obstacle passed during avoidance");
+                publishAvoidanceDecision(false, false, false, 0, 0, 0., 0., 0., 0., 0., false, false);
+                publishLocalObstaclesInfo(0., 0., 0., 0., false);
+            }
+        } else {
+            RCLCPP_INFO(this->get_logger(),
+                "[MapObstacleUnified][StateMachine] Obstacle detected but not triggering (phase=%d, obstacle_x=%.3f >= min_dist=%.3f)",
+                static_cast<int>(avoidance_phase_), obstacle_x, min_dist_);
+            
+            avoidance_phase_ = Phase::NORMAL;
+            publishAvoidanceDecision(false, false, false, 0, 0, 0., 0., 0., 0., 0., false, false);
+            publishLocalObstaclesInfo(0., 0., 0., 0., false);
+        }
+    }
+}
+
+
+// ========== 障碍物检测算法（复用原有实现） ==========
+
+geometry_msgs::msg::Point MapObstacleUnified::cellCenterToWorld(int gx, int gy) const
+{
+    geometry_msgs::msg::Point p;
+    const auto& info = map_->info;
+    p.x = (gx + 0.5) * info.resolution + info.origin.position.x;
+    p.y = (gy + 0.5) * info.resolution + info.origin.position.y;
+    p.z = 0.0;
+    return p;
+}
+
+double MapObstacleUnified::yawFromQuat(const geometry_msgs::msg::Quaternion& q)
+{
+    const double siny_cosp = 2.0 * (q.w * q.z + q.x * q.y);
+    const double cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
+    return std::atan2(siny_cosp, cosy_cosp);
+}
+
+bool MapObstacleUnified::findObstaclesInFrontRect(
+    double length_m, double left_width_m, double right_width_m,
+    std::vector<geometry_msgs::msg::Point>& pts_in_map,
+    int8_t occ_thresh, int stride)
+{
+    pts_in_map.clear();
+    if (!map_ || map_->data.empty()) {
+        RCLCPP_ERROR(get_logger(), "Map not ready");
+        return false;
+    }
+
+    geometry_msgs::msg::TransformStamped map_to_base;
+    try {
+        // 使用最新的 TF，而不是地图的时间戳
+        // 避免 "extrapolation into the past" 错误
+        map_to_base = tf_buffer_->lookupTransform(
+            map_->header.frame_id, "base_footprint", tf2::TimePointZero);
+    } catch (const tf2::TransformException& ex) {
+        RCLCPP_ERROR(get_logger(), "TF map->base_footprint failed: %s", ex.what());
+        return false;
+    }
+
+    const auto& T = map_to_base.transform;
+    const double tx = T.translation.x;
+    const double ty = T.translation.y;
+    const double yaw = yawFromQuat(T.rotation);
+    const double c = std::cos(yaw), s = std::sin(yaw);
+
+    auto base2map = [&](double xb, double yb) {
+        geometry_msgs::msg::Point p;
+        p.x = tx + c * xb - s * yb;
+        p.y = ty + s * xb + c * yb;
+        p.z = 0.0;
+        return p;
+    };
+
+    const auto p00 = base2map(0.0, -right_width_m);
+    const auto p01 = base2map(0.0, left_width_m);
+    const auto p10 = base2map(length_m, -right_width_m);
+    const auto p11 = base2map(length_m, left_width_m);
+
+    const auto& info = map_->info;
+    const int W = static_cast<int>(info.width);
+    const int H = static_cast<int>(info.height);
+    const double res = info.resolution;
+
+    auto world2grid = [&](double wx, double wy, int& gx, int& gy) {
+        gx = static_cast<int>(std::floor((wx - info.origin.position.x) / res));
+        gy = static_cast<int>(std::floor((wy - info.origin.position.y) / res));
+    };
+
+    int gx0, gy0, gx1, gy1, gx2, gy2, gx3, gy3;
+    world2grid(p00.x, p00.y, gx0, gy0);
+    world2grid(p01.x, p01.y, gx1, gy1);
+    world2grid(p10.x, p10.y, gx2, gy2);
+    world2grid(p11.x, p11.y, gx3, gy3);
+
+    int gx_min = std::max(0, std::min(std::min(gx0, gx1), std::min(gx2, gx3)));
+    int gx_max = std::min(W - 1, std::max(std::max(gx0, gx1), std::max(gx2, gx3)));
+    int gy_min = std::max(0, std::min(std::min(gy0, gy1), std::min(gy2, gy3)));
+    int gy_max = std::min(H - 1, std::max(std::max(gy0, gy1), std::max(gy2, gy3)));
+
+    for (int gy = gy_min; gy <= gy_max; gy += std::max(1, stride)) {
+        for (int gx = gx_min; gx <= gx_max; gx += std::max(1, stride)) {
+            const int idx = gy * W + gx;
+            const int8_t occ = map_->data[idx];
+            if (occ <= occ_thresh) continue;
+
+            geometry_msgs::msg::Point pm = cellCenterToWorld(gx, gy);
+
+            const double dx = pm.x - tx;
+            const double dy = pm.y - ty;
+            const double xb = c * dx + s * dy;
+            const double yb = -s * dx + c * dy;
+
+            if (xb >= 0.0 && xb <= length_m && yb <= left_width_m && yb >= -right_width_m) {
+                pts_in_map.push_back(pm);
+            }
+        }
+    }
+
+    return !pts_in_map.empty();
+}
+
+bool MapObstacleUnified::findMinDistanceObstacle(
+    const std::vector<geometry_msgs::msg::Point>& pts_in_map,
+    geometry_msgs::msg::Point& min_map_pt,
+    geometry_msgs::msg::Point& min_base_pt,
+    float& obstacle_width)
+{
+    if (pts_in_map.empty() || !map_) return false;
+
+    geometry_msgs::msg::TransformStamped base_from_map;
+    try {
+        base_from_map = tf_buffer_->lookupTransform(
+            "base_footprint", map_->header.frame_id, tf2::TimePointZero);
+    } catch (const tf2::TransformException& ex) {
+        RCLCPP_ERROR(this->get_logger(), "TF failed: %s", ex.what());
+        return false;
+    }
+
+    min_map_pt = pts_in_map.front();
+    geometry_msgs::msg::Point max_base_pt_x = pts_in_map.front();
+    double max_x = -std::numeric_limits<double>::infinity();
+
+    bool has_best = false;
+    double best_y = -std::numeric_limits<double>::infinity();
+    double best_x = std::numeric_limits<double>::infinity();
+
+    for (const auto& pm : pts_in_map) {
+        geometry_msgs::msg::Point pb;
+        try {
+            tf2::doTransform(pm, pb, base_from_map);
+        } catch (const tf2::TransformException& ex) {
+            continue;
+        }
+
+        const double eps_y = 1e-6;
+        bool better =
+            (!has_best) ||
+            (pb.y > best_y + eps_y) ||
+            (std::abs(pb.y - best_y) <= eps_y && pb.x < best_x);
+
+        if (better) {
+            has_best = true;
+            best_y = pb.y;
+            best_x = pb.x;
+            min_base_pt = pb;
+            min_map_pt = pm;
+        }
+
+        if (pb.x > max_x) {
+            max_base_pt_x = pb;
+            max_x = pb.x;
+        }
+    }
+
+    obstacle_width = max_base_pt_x.x - min_base_pt.x;
+    return true;
+}
+
+bool MapObstacleUnified::pickFrontEdgeObstacle(
+    const std::vector<geometry_msgs::msg::Point>& pts_in_map,
+    geometry_msgs::msg::Point& chosen_in_map,
+    Side& side)
+{
+    side = Side::UNKNOWN;
+    if (pts_in_map.empty() || !map_) return false;
+
+    int n_left = 0, n_right = 0;
+    double best_left_y = std::numeric_limits<double>::infinity();
+    double best_right_y = -std::numeric_limits<double>::infinity();
+    geometry_msgs::msg::Point best_left_pt, best_right_pt;
+
+    try {
+        auto tf = tf_buffer_->lookupTransform(
+            "base_footprint", map_->header.frame_id, tf2::TimePointZero);
+        const double tx = tf.transform.translation.x;
+        const double ty = tf.transform.translation.y;
+        const auto& q = tf.transform.rotation;
+        const double yaw = yawFromQuat(q);
+        const double c = std::cos(yaw), s = std::sin(yaw);
+
+        for (const auto& pm : pts_in_map) {
+            const double dx = pm.x - tx, dy = pm.y - ty;
+            const double yb = -s * dx + c * dy;
+
+            if (yb >= 0.0) {
+                ++n_left;
+                if (yb < best_left_y) {
+                    best_left_y = yb;
+                    best_left_pt = pm;
+                }
+            } else {
+                ++n_right;
+                if (yb > best_right_y) {
+                    best_right_y = yb;
+                    best_right_pt = pm;
+                }
+            }
+        }
+    } catch (const tf2::TransformException& ex) {
+        RCLCPP_ERROR(this->get_logger(), "TF failed in pickFrontEdgeObstacle: %s", ex.what());
+        return false;
+    }
+
+    if (n_left > 0 && n_right == 0) {
+        side = Side::LEFT;
+        chosen_in_map = best_left_pt;
+        return true;
+    }
+    if (n_right > 0 && n_left == 0) {
+        side = Side::RIGHT;
+        chosen_in_map = best_right_pt;
+        return true;
+    }
+
+    if (n_left + n_right > 0) {
+        side = Side::MIXED;
+        if (n_left > 0 && n_right > 0) {
+            if (best_left_y <= std::abs(best_right_y))
+                chosen_in_map = best_left_pt;
+            else
+                chosen_in_map = best_right_pt;
+        } else if (n_left > 0) {
+            chosen_in_map = best_left_pt;
+        } else {
+            chosen_in_map = best_right_pt;
+        }
+        return true;
+    }
+
+    return false;
+}
+
+
+// ========== 发布函数 ==========
+
+void MapObstacleUnified::publishAvoidanceDecision(
+    bool obstacle_detected,
+    bool avoidance_active,
+    bool uturn_required,
+    uint8_t obstacle_side,
+    uint8_t recommended_direction,
+    double obstacle_x,
+    double obstacle_y,
+    double obstacle_width,
+    float left_passable_width,
+    float right_passable_width,
+    bool left_passable,
+    bool right_passable)
+{
+    obstacle_dect_msgs::msg::AvoidanceDecision msg;
+    msg.header.frame_id = "base_footprint";
+    msg.header.stamp = this->get_clock()->now();
+    
+    msg.obstacle_detected = obstacle_detected;
+    msg.avoidance_active = avoidance_active;
+    msg.stop_required = false;
+    msg.uturn_required = uturn_required;
+    
+    msg.obstacle_side = obstacle_side;
+    msg.recommended_direction = recommended_direction;
+    
+    msg.obstacle_x = obstacle_x;
+    msg.obstacle_y = obstacle_y;
+    msg.obstacle_width = obstacle_width;
+    
+    msg.left_passable_width = left_passable_width;
+    msg.right_passable_width = right_passable_width;
+    msg.left_passable = left_passable;
+    msg.right_passable = right_passable;
+    
+    msg.obstacle_distance = std::hypot(obstacle_x, obstacle_y);
+    msg.decision_timestamp = this->get_clock()->now();
+    
+    RCLCPP_INFO(this->get_logger(),
+        "[MapObstacleUnified][Publish] AvoidanceDecision: detected=%s, active=%s, uturn=%s, direction=%d, side=%d",
+        obstacle_detected ? "T" : "F", avoidance_active ? "T" : "F",
+        uturn_required ? "T" : "F", recommended_direction, obstacle_side);
+    
+    avoidance_decision_pub_->publish(msg);
+}
+
+void MapObstacleUnified::publishLocalObstaclesInfo(
+    double obstacle_x,
+    double obstacle_y,
+    double obstacle_width,
+    float local_througth_width,
+    bool local_avoiding)
+{
+    obstacle_dect_msgs::msg::LocalObstaclesInfo info;
+    info.min_distance_pt.x = obstacle_x;
+    info.min_distance_pt.y = obstacle_y;
+    info.rtab_odom_x = avoiding_start_odom_x_;
+    info.rtab_odom_y = avoiding_start_odom_y_;
+    info.obstacle_width = obstacle_width;
+    info.local_througth_width = local_througth_width;
+    info.local_avoiding = local_avoiding;
+    local_obstacles_info_pub_->publish(info);
+}
+
+void MapObstacleUnified::publishMapObstaclePoint(
+    bool flag_obstacle,
+    float map_pt_x,
+    float map_pt_y,
+    float base_pt_x,
+    float base_pt_y,
+    float min_dist,
+    float width)
+{
+    obstacle_dect_msgs::msg::MapObstaclePoint mop_msg;
+    mop_msg.header.frame_id = "map";
+    mop_msg.header.stamp = this->get_clock()->now();
+    mop_msg.flag_obstacle = flag_obstacle;
+    mop_msg.map_pt.x = map_pt_x;
+    mop_msg.map_pt.y = map_pt_y;
+    mop_msg.base_pt.x = base_pt_x;
+    mop_msg.base_pt.y = base_pt_y;
+    mop_msg.base_min_distance = min_dist;
+    mop_msg.obstacle_width = width;
+    map_obs_pt_pub_->publish(mop_msg);
+}
+
+// ========== 可视化函数 ==========
+
+void MapObstacleUnified::visualizeFrontRectObstacles(
+    const std::vector<geometry_msgs::msg::Point>& pts,
+    double length_m,
+    double left_width_m,
+    double right_width_m)
+{
+    if (!map_) return;
+
+    visualization_msgs::msg::Marker m_pts;
+    m_pts.header.frame_id = map_->header.frame_id;
+    m_pts.header.stamp = this->now();
+    m_pts.ns = "front_rect_obstacles";
+    m_pts.id = 0;
+    m_pts.type = visualization_msgs::msg::Marker::POINTS;
+    m_pts.action = visualization_msgs::msg::Marker::ADD;
+    m_pts.scale.x = map_->info.resolution * 2;
+    m_pts.scale.y = map_->info.resolution * 2;
+    m_pts.color.r = 0.0f;
+    m_pts.color.g = 0.0f;
+    m_pts.color.b = 1.0f;
+    m_pts.color.a = 1.0f;
+    m_pts.points = pts;
+
+    geometry_msgs::msg::TransformStamped map_to_base;
+    try {
+        map_to_base = tf_buffer_->lookupTransform(
+            map_->header.frame_id, "base_footprint", tf2::TimePointZero);
+    } catch (const tf2::TransformException& ex) {
+        RCLCPP_ERROR(this->get_logger(), "Could not transform from map to base_footprint");
+        return;
+    }
+
+    visualization_msgs::msg::Marker m_box;
+    m_box.header.frame_id = map_->header.frame_id;
+    m_box.header.stamp = this->now();
+    m_box.ns = "front_rect_box";
+    m_box.id = 1;
+    m_box.type = visualization_msgs::msg::Marker::LINE_STRIP;
+    m_box.action = visualization_msgs::msg::Marker::ADD;
+    m_box.frame_locked = true;
+    m_box.scale.x = 0.02;
+    m_box.color.r = 0.0f;
+    m_box.color.g = 1.0f;
+    m_box.color.b = 0.0f;
+    m_box.color.a = 1.0f;
+
+    if (!map_to_base.header.frame_id.empty()) {
+        const auto& T = map_to_base.transform;
+        const double tx = T.translation.x, ty = T.translation.y;
+        const double yaw = yawFromQuat(T.rotation);
+        const double c = std::cos(yaw), s = std::sin(yaw);
+
+        auto base2map = [&](double xb, double yb) {
+            geometry_msgs::msg::Point p;
+            p.x = tx + c * xb - s * yb;
+            p.y = ty + s * xb + c * yb;
+            p.z = 0.0;
+            return p;
+        };
+
+        m_box.points.push_back(base2map(0.0, -right_width_m));
+        m_box.points.push_back(base2map(0.0, left_width_m));
+        m_box.points.push_back(base2map(length_m, left_width_m));
+        m_box.points.push_back(base2map(length_m, -right_width_m));
+        m_box.points.push_back(m_box.points.front());
+    }
+
+    front_obs_pub_->publish(m_pts);
+    front_obs_pub_->publish(m_box);
+}
+
+void MapObstacleUnified::visualizeMinDistancePoint(const geometry_msgs::msg::Point& p_in_map)
+{
+    if (!map_) return;
+
+    visualization_msgs::msg::Marker m;
+    m.header.frame_id = map_->header.frame_id;
+    m.header.stamp = this->now();
+    m.ns = "front_rect_obstacles";
+    m.id = 3;
+    m.type = visualization_msgs::msg::Marker::SPHERE;
+    m.action = visualization_msgs::msg::Marker::ADD;
+    m.pose.position = p_in_map;
+    m.pose.orientation.w = 1.0;
+    m.scale.x = 0.18;
+    m.scale.y = 0.18;
+    m.scale.z = 0.18;
+    m.color.r = 0.0f;
+    m.color.g = 0.0f;
+    m.color.b = 1.0f;
+    m.color.a = 1.0f;
+
+    front_obs_pub_->publish(m);
+}
+
+} // namespace ductcleanrob_explore
+
+// ========== Main函数 ==========
+
+int main(int argc, char** argv)
+{
+    rclcpp::init(argc, argv);
+    rclcpp::executors::SingleThreadedExecutor executor;
+    auto node = std::make_shared<ductcleanrob_explore::MapObstacleUnified>();
+    executor.add_node(node);
+    executor.spin();
+    rclcpp::shutdown();
+    return 0;
+}

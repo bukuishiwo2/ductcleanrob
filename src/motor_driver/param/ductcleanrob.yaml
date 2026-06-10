@@ -1,0 +1,48 @@
+can_motor_node:
+  ros__parameters:
+    frequency: 10
+    debug: false
+
+can_robstride_node:
+  ros__parameters:
+    frequency: 10
+    debug: false
+
+can_battery_node:
+  ros__parameters:
+    frequency: 2
+    debug: false
+
+M0601C_Motor:
+  ros__parameters:
+    frame_id: "wheel_joint"
+    wheels_separation: 0.292
+    wheel_distance: 0.104
+    frequency: 100
+    # 唯一速度源：driving_control 仲裁后发布的 cmd_vel
+    cmd_vel_topic: "cmd_vel"
+    motor_obtain_frequency: 200
+    port_name: "/dev/ttyACM_wheel"
+    use_mecanum: true
+    wheel_base: 0.286  # 前后轮距
+    track_width: 0.30  # 左右轮距
+    debug: false
+
+diff_drive_controller:
+  ros__parameters:
+    wheels_separation: 0.30
+    wheel_radius: 0.052
+    imu_yaw_offsets: 0.0
+
+    odometry:
+      debug: false
+      imu_topic: "imu/data"
+      odom_topic: "odom"
+      wheel_joint_topic: "wheel_joint_states"
+      publish_tf: false
+      use_imu: true
+      frame_id: "odom"
+      child_frame_id: "base_footprint"
+      robot_pose_w_offset: 0.000163 # 角度补偿
+      time_scale: 0.9587
+      wheel_absolute_odom_topic: "wheel_absolute_odom" # 绝对里程

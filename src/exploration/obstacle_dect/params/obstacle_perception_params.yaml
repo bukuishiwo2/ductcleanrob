@@ -1,0 +1,96 @@
+# obstacle_perception_node 参数配置
+#
+# 该节点整合了原 laser_warning_node 与 obstacle_dect_sides_node 的全部功能。
+# 原两个节点可继续运行（向后兼容），待下游切换完成后再关闭。
+#
+# 话题对应关系：
+#   新节点主输出：  /obstacle/perception  ->  ObstacleInfo
+#   向后兼容桥接：  /sidesObsMinDist      ->  ObstacleInfo（与原 obstacle_dect_sides_node 相同）
+
+obstacle_perception_node:
+  ros__parameters:
+
+    # ── 硬件配置 ──────────────────────────────────────────────
+    # 雷达坐标约定：
+    #   "sllidar"：0°=后方，±180°=前方，+90°=右，-90°=左 (范围 ±180°)
+    #   "lslidar"：0°/360°=前方，90°=左，270°=右       (范围 0~360°)
+    lidar_type: "sllidar"
+
+    # 订阅话题
+    scan_topic: "/scan"
+
+    # ── 输出话题 ──────────────────────────────────────────────
+    # 主输出（新标准接口）
+    output_topic: "/obstacle/perception"
+
+    # 向后兼容桥接话题（与原 obstacle_dect_sides_node 输出话题一致）
+    # 待所有下游节点切换到 output_topic 后，设置 enable_bridge: false
+    bridge_topic: "/sidesObsMinDist"
+    enable_bridge: true
+
+    # ── 角度区间（单位：度，均为总角度；节点内部自动取半角）────
+    # 前方检测区（完整区间）
+    # 原 obstacle_dect_sides_node 参数：frontLaserAngle = 62.0
+    front_laser_angle: 62.0
+
+    # 前方急停区（比前方检测区更靠近正前方的窄区）
+    # 对应原节点硬编码：|angle| >= 170°，即总角度 = 2 * (180 - 170) = 20°
+    front_stop_angle: 20.0
+
+    # 两侧检测区（用于对中与角度估计）
+    # 原 obstacle_dect_sides_node 参数：sidesLaserAngle = 20.0
+    sides_laser_angle: 20.0
+
+    # 清洗臂方向检测区（极窄区，仅供臂控模块使用）
+    # 对应原节点硬编码：±90° ± 2°，即总角度 = 4°
+    arm_laser_angle: 4.0
+
+    # ── 本体偏移补偿（单位：米）──────────────────────────────
+    # 从激光雷达测量距离中减去，得到障碍物到机器人外壳边缘的距离。
+    # 原 laser_warning_node 的硬编码值：front=0.08m，sides=0.17m
+    # obstacle_dect_sides_node 未做补偿，保持与原行为一致故默认为 0.0
+    # 若需要补偿功能（如遥测上报），可设置为原 laser_warning_node 的值
+    front_body_offset: 0.0   # 如需补偿：0.08
+    sides_body_offset: 0.0   # 如需补偿：0.17
+
+    # ── 管道角度标定偏置（单位：度）─────────────────────────
+    # 保持与原 obstacle_dect_sides_node 完全一致的约定：
+    #   left_angle_k  = left_angle_offset  - raw_angle   （取反后加偏置）
+    #   right_angle_k = raw_angle + right_angle_offset   （直接加偏置）
+    left_angle_offset:  3.0
+    right_angle_offset: 3.0
+
+    # ── 斜率滤波器参数（One Euro Filter 变体）────────────────
+    # 原 obstacle_dect_sides_node 参数：SlopeFilterUpgrade{30.0, 1.6, 0.08, 1.8}
+    slope_filter_freq:        30.0   # 采样频率（Hz）
+    slope_filter_min_cutoff:   1.6   # 基础截止频率，越大越平滑
+    slope_filter_beta:         0.08  # 自适应系数，越大跟手性越好
+    slope_filter_dcutoff:      1.8   # 对导数进行低通滤波的截止频率
+
+    # ── 分支识别带（仅原始数据采集）──────────────────────────────
+    # 用途：识别管道分叉路口，让小车贴墙巡线时遇到分支不会拐进去。
+    #
+    # 感知层在这里【只】决定"采集哪段角度的射线作为原始数据"：
+    #   - 把范围内每条射线的 (alpha_signed, perp_dist=r*cos(alpha))
+    #     塞到 ObstacleInfo.branch_left_*/branch_right_* 数组里
+    #   - 不做任何"开/合"判定、不算阈值、不算比例
+    #   - 开/合判定 + 动态侧距基线估计 全部由 branch_detector_node 完成
+    #     （它能根据当前是否处于事件中决定要不要"冻结基线"）
+    #
+    # 几何（sllidar 约定，左侧示例；右侧对称）：
+    #   分支带：以正左方 -90° 为中心，从前 (-90°-front_offset) 到后 (-90°+rear_offset)
+    #   alpha = "相对正侧偏前为正"的角度差，detector 用 alpha 把射线再分到 F/M/R 三档。
+    enable_branch_zone:        true
+    branch_front_offset_deg:   45.0  # 分支带从正侧方向向前扩展角度（°）
+    branch_rear_offset_deg:    45.0  # 分支带从正侧方向向后扩展角度（°）
+
+    # ── 节点控制 ──────────────────────────────────────────────
+    # 参数动态更新定时器频率（Hz）
+    # 角度参数支持运行时通过 `ros2 param set` 动态修改，无需重启节点
+    frequency: 10
+
+    # 调试模式：发布三方向过滤后的雷达数据，供 RViz 可视化
+    debug: true
+    debug_left_scan_topic:  "/debug/left_obstacle_scan"
+    debug_right_scan_topic: "/debug/right_obstacle_scan"
+    debug_front_scan_topic: "/debug/front_obstacle_scan"

@@ -1,0 +1,10 @@
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", SYMLINK+="ttyACM_wheel"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", SYMLINK+="ttyUSB_imu"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", SYMLINK+="ttyUSB_Relay"
+SUBSYSTEM=="tty",KERNELS=="1-2.1", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="ttyUSB_sbus"
+# SUBSYSTEM=="tty",KERNELS=="1-1", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="ttyUSB_Relay"
+SUBSYSTEM=="tty",KERNELS=="7-1", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", SYMLINK+="ttyUSB_Relay_new"
+SUBSYSTEM=="video4linux", KERNEL=="video*", \
+  ATTR{name}=="YLX-4K-S858: YLX-4K-S858", ATTR{index}=="0", \
+  ATTRS{idVendor}=="1bcf", ATTRS{idProduct}=="28c4", ATTRS{serial}=="01.00.00", \
+  SYMLINK+="ylx_cam", GROUP="video", MODE="0660"

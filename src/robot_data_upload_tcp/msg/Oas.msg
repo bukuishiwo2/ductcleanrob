@@ -1,0 +1,3 @@
+float64 front_obs_min_dist
+float64 left_obs_min_dist
+float64 right_obs_min_dist

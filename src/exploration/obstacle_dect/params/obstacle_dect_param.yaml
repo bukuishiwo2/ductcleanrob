@@ -1,0 +1,168 @@
+laser_warning_node:
+  ros__parameters:
+    scan_topic: "/scan"
+    ObstacleMinDist_topic: "/ObstacleMinDist"
+    warning_scan_topic: "/warning_scan"
+    LaserAngle: 62.0
+    frequency: 2
+    debug: false
+
+obstacle_dect_sides_node:
+  ros__parameters:
+    frontLaserAngle: 62.0
+    sidesLaserAngle: 20.0
+    frequency: 2
+    scan_topic: "/scan"
+    ObstacleMinDist_topic: "/sidesObsMinDist"
+    left_scan_topic: "/left_obstacle_scan"
+    right_scan_topic: "/right_obstacle_scan"
+    front_sacn_topic: "/front_obstacle_scan"
+    debug: false
+
+center_alignment_node:
+  ros__parameters:
+    center_threshold: 0.03
+    angle_threshold: 30.0
+    sides_threshold: 0.05
+    sides_distances: 0.35   # 0.35
+    forward_speed: 0.04  # 0.1 -> 0.01
+    angular_gain: 0.6
+    angle_vel_scale: 0.4  # modify 0.2->0.4
+    rad_k_scale: 0.6
+    rotation_angle: 28.0
+    speed_gear_scale: 0.8
+    front_stop_distance: 0.3
+    sides_stop_distance: 0.19
+    operation_mode_topic: "/output/sbus/operation_mode"
+    speed_gear_topic: "/output/sbus/cmd_speed_gear"
+    pub_line_patrol_mode_topic: "/output/sbus/pub_line_patrol_mode"
+    y_safe_dist_topic: "/map/y_safe_dist"
+    debug: false
+
+turn_in_place:
+  ros__parameters:
+    angular_speed: 0.3
+    tolerance: 0.02
+    max_time: 15.0
+    frequency: 20
+    angle_threshold: 15.0
+    target_angle: 3.1415926
+    robot_pose_topic: '/imu/data'
+    turn_service_topic: 'turn_in_place'
+    u_turn_topic: "/output/sbus/cmd_U_turn"
+    operation_mode_topic: "/output/sbus/operation_mode"
+    pub_line_patrol_mode_topic: '/output/sbus/pub_line_patrol_mode'
+    turn_in_place_topic: "/car/turn_in_place"
+    current_yaw_topic: "/current_yaw"
+    sidesObsMinDist_topic: '/sidesObsMinDist'
+    # sidesObsMinDist_topic: '/scan_out'
+    debug: false
+
+map_obstacle_dect:
+  ros__parameters:
+    frequency: 30.0
+    map_topic: "grid_prob_map"
+    # map_topic: "map"
+    rect_length: 0.80
+    rect_left_width: 0.18
+    rect_right_width: 0.23
+    occ_thresh: 40
+    filter_obstacle_points: 8
+    stride: 1
+    debug: false
+
+map_obstacle_avoiding:
+  ros__parameters:
+    map_obstacle_topic: "map_obstacle_dect/front_obstacles_point"
+    odom_topic: "mecanum_odometry" # rtabmap/odom -> mecanum_odometry
+    local_sides_distance_topic: "map/local_sides_distance"
+    min_dist: 0.32
+    robot_whole_length: 0.95  # 0.95
+    robot_length: 0.60 # 0.45
+
+# ============================================================================
+# 统一避障节点配置（第一阶段重构）
+# ============================================================================
+map_obstacle_unified_node:
+  ros__parameters:
+    # 地图和检测参数
+    map_topic: "grid_prob_map"                    # 占用栅格地图话题
+    rect_length: 0.8                   # 检测矩形长度（m），前方检测范围 ⭐ 与旧节点保持一致
+    rect_left_width: 0.18               # 检测矩形左侧宽度（m）
+    rect_right_width: 0.23              # 检测矩形右侧宽度（m）
+    occ_thresh: 40                      # 占用阈值（0-100），超过此值视为障碍物
+    stride: 1                           # 扫描步长（跳格数），1=不跳格
+    filter_obstacle_points: 2         # 过滤障碍物点数阈值，少于此数量视为噪点
+    
+    # 避障触发参数
+    frequency: 30.0                     # 检测频率（Hz）
+    min_dist: 0.36                      # 触发避障的距离阈值（m）⭐ 与旧节点保持一致
+                                        # 障碍物在此距离内会触发避障
+    
+    # 机器人尺寸参数
+    robot_length: 0.60                  # 机器人基础长度（m），机械臂未旋转时
+    robot_whole_length: 0.95            # 机器人完整长度（m），机械臂旋转2圈后
+    robot_width: 0.45                   # 机器人宽度（m）
+    safety_margin: 0.03                 # 安全裕度（m），通行宽度判断时的额外安全距离
+    
+    # 方向决策参数（预留，当前未使用）
+    width_diff_threshold: 0.2           # 宽度差异阈值（m），用于判断左右通行宽度是否显著不同
+    
+    # 调试和输出
+    debug: false                        # 调试模式开关
+    obstacle_count_topic: "obstacle_count"  # 避障触发次数话题
+
+center_alignment_mecanum:
+  ros__parameters:
+    center_threshold: 0.03
+    angle_threshold: 12.0
+    sides_distances: 0.3   # 0.35
+    forward_speed: 0.4  # 0.1 -> 0.01
+    angular_gain: 0.15
+    linear_y: 0.1
+    angle_vel_scale: 0.4  # modify 0.2->0.4
+    rad_k_scale: 0.8
+    operation_mode_topic: "/output/sbus/operation_mode"
+    speed_gear_topic: "/output/sbus/cmd_speed_gear"
+    pub_line_patrol_mode_topic: "/output/sbus/pub_line_patrol_mode"
+    debug: false
+
+center_alignment_mecanum_forward:
+  ros__parameters:
+    center_threshold: 0.03
+    angle_threshold: 6.0
+    sides_threshold: 0.03
+    sides_distances: 0.3   # 0.35
+    forward_speed: 0.08  # 0.1 -> 0.01
+    forward_time: 1.0 
+    local_througth_stop_width: 0.40
+    angular_gain: 0.15
+    linear_y: 0.1
+    angle_vel_scale: 0.4  # modify 0.2->0.4
+    rad_k_scale: 0.8
+    front_stop_distance: 0.25
+    frequency: 30
+    operation_mode_topic: "/output/sbus/operation_mode"
+    speed_gear_topic: "/output/sbus/cmd_speed_gear"
+    pub_line_patrol_mode_topic: "/output/sbus/pub_line_patrol_mode"
+    debug: false
+
+center_alignment_mecanum_forward_no_stop:
+  ros__parameters:
+    center_threshold: 0.03
+    angle_threshold: 6.0
+    sides_threshold: 0.02
+    sides_distances: 0.3   # 0.35
+    forward_speed: 0.04  # 0.1 -> 0.04
+    forward_time: 2.0 
+    angular_gain: 0.15
+    linear_y: 0.1
+    angle_vel_scale: 0.4  # modify 0.2->0.4
+    rad_k_scale: 0.8
+    front_stop_distance: 0.25
+    frequency: 30
+    operation_mode_topic: "/output/sbus/operation_mode"
+    speed_gear_topic: "/output/sbus/cmd_speed_gear"
+    pub_line_patrol_mode_topic: "/output/sbus/pub_line_patrol_mode"
+    local_througth_stop_width: 0.365
+    debug: false

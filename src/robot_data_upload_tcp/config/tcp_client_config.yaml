@@ -1,0 +1,59 @@
+# TCP Client Configuration
+robot_data_upload_tcp_node:
+  ros__parameters:
+    debug: true
+    # host: "192.168.31.188"
+    host: "192.168.144.20"
+    port: "18888"
+    reconnect_interval: 5  # seconds
+    heartbeat_interval: 10  # seconds
+    buffer_size: 1024
+
+    # 话题订阅
+    vision_status_topic: "camera/color/image_raw"
+    lidar_status_topic: "scan"
+    ptz_status_topic: "ptz_state" # 云台
+    battery_topic: "battery_level"
+    light_status_topic: "/output/sbus/cmd_light"
+    operation_mode_topic: "/output/sbus/operation_mode"
+    gear_topic: "output/sbus/cmd_speed_gear"
+    speed_topic: "wheel_joint_states"
+    distance_topic: "wheel_absolute_odom"
+    zoom_topic: "zoom_value"
+    oas_topic: "/obstacle/perception"
+    time_left_topic: "time_left"
+    arm_clean_update_topic: "arm_clean_update"
+    enable_second_joystick_topic: "/sbus/hollow_motor_right"
+
+    # angle_topic: "arm_joint_states"
+    # clear_mode_topic: "/sbus/arm_mode"
+    # fan_switch_topic: "/output/sbus/cmd_fan"
+
+    # 推送时间间隔
+    default_process_interval_ms: 1000
+    vision_status_interval_ms: 3000
+    lidar_status_interval_ms: 3000
+    ptz_status_interval_ms: 3000
+    battery_data_interval_ms: 3000
+    operation_mode_interval_ms: 500
+    driver_status_interval_ms: 1000
+    gear_interval_ms: 500
+    speed_interval_ms: 200
+    distance_interval_ms: 1000
+    zoom_interval_ms: 200
+    oas_interval_ms: 200
+    light_status_interval_ms: 200
+    running_time_interval_ms: 1000
+    clear_mode_interval_ms: 1000
+    fan_switch_interval_ms: 1000
+    angle_interval_ms: 200
+
+
+    device_name: "管道清洗机器人"
+    model_name: "ZHROB-C1"
+    version_number: "V1.025"
+    size: "419×346×362mm(长×宽×高)"
+    weight: "19kg"
+    app_model_name: 1
+    serial_number: "0000000000000000000004"
+

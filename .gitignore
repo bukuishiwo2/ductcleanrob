@@ -1,0 +1,28 @@
+# ROS/colcon build outputs
+/build/
+/install/
+/log/
+/Log/
+**/build/
+**/install/
+**/log/
+
+# Local IDE/cache/runtime files
+.cache/
+.cursor/
+.vscode/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+
+# Runtime data / recordings
+/data/
+*.bag
+*.db3
+*.mcap
+*.pcd
+
+# OS/editor noise
+.DS_Store
+Thumbs.db

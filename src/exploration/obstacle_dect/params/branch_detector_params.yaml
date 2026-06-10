@@ -1,0 +1,68 @@
+# branch_detector_node 参数配置
+#
+# 设计原则（B 方案：感知层只搬运原始数据，判定 + 动态基线全在本节点）：
+#   - 始终对左右两侧并行检测；仅 operation_mode 为 1/2/3 时计算
+#   - 从 ObstacleInfo.branch_*_alphas / perp_dists 接收原始 (alpha, perp_dist)
+#     数组，自己算"动态侧距基线"+"开/合"+ F/M/R 三档比例 + 状态机
+#   - 状态机进入事件后【冻结】基线，回到 NONE 立即解冻
+#   - 输出 /branch/info（detected + side 两个高电平结论 + 调试字段）
+#
+# 内部状态机：NONE → ENTERING → CROSSING → EXITING → NONE（仅做去抖+滞回）
+# 完全靠几何信号驱动，不做距离兜底，不做"前方畅通"过滤。
+
+branch_detector_node:
+  ros__parameters:
+
+    # ── 节点控制 ──────────────────────────────────────────────────────
+    frequency: 10                       # 状态机评估频率（Hz），与 lidar 频率匹配
+    transition_delay_sec: 3.0           # 进入巡线模式后延时（秒），再开始处理第一帧
+
+    # ── 分支带几何 ────────────────────────────────────────────────────
+    # 感知层把 alpha ∈ [-rear_offset_deg, +front_offset_deg] 的所有射线都搬过来；
+    # 本节点用 mid_half 把它们再分成 F / M / R 三档：
+    #   alpha >  +mid_half  → F（侧前方）
+    #   |alpha| <= mid_half → M（正侧方，用作动态基线的样本来源）
+    #   alpha <  -mid_half  → R（侧后方）
+    branch_mid_half_deg:    10.0        # M 子带半角（°）
+
+    # ── 动态侧距基线（M 子带修剪均值 + EMA + 事件期冻结）──────────────
+    # 单射线 open 判定：
+    #   thr = clamp(dist_factor * baseline, dist_min, dist_max)
+    #   该射线 perp_dist > thr  ⇒ open（inf 一律 open）
+    dist_factor:            1.6         # 阈值倍数：thr = factor * baseline
+    dist_min:               0.50        # 阈值下限（m），防 baseline 偏小把 thr 带飞
+    dist_max:               1.20        # 阈值上限（m），防 baseline 偏大把开口认成墙
+
+    # baseline 是"墙到机器人侧面的法线距离"动态估计：
+    #   ① 取 M 子带（|alpha| ≤ mid_half）所有有限 perp 样本
+    #   ② 排序，丢掉两端各 trim_ratio 比例的样本（去除反光/异常射线）
+    #   ③ 余下样本算算术均值，得到本帧"观测值"
+    #   ④ EMA 平滑：baseline_new = α * obs + (1 - α) * baseline_old
+    baseline_ema_alpha:     0.20        # EMA 平滑系数（0~1，越大越跟手；0.1~0.3 较稳）
+    baseline_trim_ratio:    0.20        # 修剪均值的 trim 比例（0~0.49，0.20=各砍 20%）
+    baseline_min_samples:   5           # M 子带至少这么多有限样本才允许更新基线
+
+    # ── 进入条件（NONE → ENTERING）───────────────────────────────────
+    enter_front_open_ratio: 0.60        # F 子带 open/valid 比例阈值
+    enter_min_arc_deg:      25.0        # 整带最长连续开口角度跨度阈值（°）
+    enter_persist_frames:   3           # 连续 N 帧（≈ N×100ms @10Hz）才置位
+
+    # ── 经过 / 退出条件 ────────────────────────────────────────────────
+    crossing_mid_open_ratio: 0.40       # M 子带也打开 → 进入 CROSSING
+    exiting_mid_close_ratio: 0.20       # M 子带回到此值以下 + R 子带仍开 → EXITING
+
+    exit_rear_close_ratio:   0.20       # R 子带也合上 → 回到 NONE
+    exit_persist_frames:     5          # EXITING 退出条件需持续 N 帧
+
+    # ── 安全闸门 ──────────────────────────────────────────────────────
+    # 仅保留"对侧仍能看到墙"——用于排除"整管变宽 / 进入大空间"被误判为分支。
+    # 不做"前方畅通"过滤，因为 L 形拐弯时前方就是有墙、侧面是开口，
+    # 这本身就是合法的分支管道，必须能触发。
+    require_opposite_wall:   true       # 是否要求对侧仍能看到墙
+    opposite_wall_max:       0.80       # 对侧 obs_min_dist 必须 < 此值（看到墙）
+
+    # ── Topic 名称（一般不用改）──────────────────────────────────────
+    obstacle_info_topic:  "/sidesObsMinDist"
+    odom_topic:           "/wheel_absolute_odom"
+    branch_info_topic:    "/branch/info"
+    operation_mode_topic: "/output/sbus/operation_mode"  # 1=左 2=中 3=右巡线时才检测

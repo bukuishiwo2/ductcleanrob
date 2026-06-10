@@ -1,0 +1,56 @@
+# 行驶控制参数
+# 推荐使用 driving_control_node（统一入口），以下 legacy 段供旧多节点参考
+
+driving_control_node:
+  ros__parameters:
+    control_frequency: 50
+    target_angle: 3.1415926
+    angular_speed: 0.3  # 旧版本值，从 0.5 改回
+    max_time: 15.0
+    angle_threshold: 15.0
+    forward_speed_turn: 0.08  # 参考旧版本 center_alignment_mecanum_forward 的 forward_speed
+    linear_y: 0.1
+    sides_threshold_turn: 0.03
+    center_threshold: 0.03  # 旧版本值，从 0.05 改回
+    angle_threshold_center: 30.0  # 旧版本值，从 5.0 改回
+    sides_distances: 0.35  # 旧版本值，从 0.3 改回
+    forward_speed: 0.01
+    angular_gain: 0.6  # 旧版本值，从 0.5 改回
+    front_stop_distance: 0.3
+    rotation_angle: 28.0  # 旧版本值，从 35.0 改回
+    angle_vel_scale: 0.4
+    rad_k_scale: 0.6
+    speed_gear_scale: 0.8
+    # 手动模式航向保持（原 wheelmotor sbus_vel_callback 中的 apply_yaw_pid）
+    yaw_kp: 4.0
+    yaw_ki: 0.002
+    yaw_kd: 0.08
+    yaw_cmd_deadband: 0.005
+    min_hold_speed: 0.05
+    max_yaw_rate: 1.0
+    yaw_i_limit: 0.5
+    # IMU 数据质量保护参数
+    max_yaw_jump: 0.5  # 最大允许的航向跳变（rad），约 28.6 度，超过此值认为是数据异常
+    imu_stable_time: 2.0  # IMU 稳定等待时间（秒），启动后等待此时间再启用航向保持
+    lateral_tolerance: 0.025 # 小车距离管壁的去容忍度区间
+    local_througth_stop_width: 0.365 # 最小可同行宽度
+    local_avoid_wall_dist: 0.22 # 局部避障靠墙目标距离（米）
+
+# # --- 以下为 legacy 多节点参数（仅参考，不用于 driving_control_node）---
+# turn_in_place:
+#   ros__parameters:
+#     angular_speed: 0.3
+#     tolerance: 0.02
+#     max_time: 15.0
+#     frequency: 20
+#     angle_threshold: 15.0
+#     target_angle: 3.1415926
+#     robot_pose_topic: '/imu/data'
+#     turn_service_topic: 'turn_in_place'
+#     u_turn_topic: "/output/sbus/cmd_U_turn"
+#     operation_mode_topic: "/output/sbus/operation_mode"
+#     pub_line_patrol_mode_topic: '/output/sbus/pub_line_patrol_mode'
+#     turn_in_place_topic: "/car/turn_in_place"
+#     current_yaw_topic: "/current_yaw"
+#     sidesObsMinDist_topic: '/sidesObsMinDist'
+#     debug: false

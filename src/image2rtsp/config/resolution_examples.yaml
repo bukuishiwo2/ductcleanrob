@@ -1,0 +1,105 @@
+# 分辨率配置示例文件
+# 展示不同分辨率和编码设置的配置
+
+/image2rtsp:
+   ros__parameters:
+      port: "8554"
+      local_only: False
+
+      # Pipeline templates with configurable placeholders
+      default_pipeline_template: |
+                        ( appsrc name=imagesrc do-timestamp=true min-latency=0 max-latency=0 max-bytes=600 is-live=true block=false !
+                          queue max-size-buffers=4 leaky=downstream ! videoconvert n-threads=4 !
+                          videoscale n-threads=4 method=0 !
+                          video/x-raw, framerate={FRAMERATE}/1, width={WIDTH}, height={HEIGHT} !
+                          x264enc tune=zerolatency bitrate={BITRATE} threads=4 key-int-max=10 intra-refresh=true !
+                          video/x-h264, profile=high !
+                          rtph264pay name=pay0 pt=96 config-interval=1 )
+
+      camera_pipeline_template: |
+                      ( v4l2src device={DEVICE} ! 
+                        image/jpeg, width={WIDTH}, height={HEIGHT}, framerate={FRAMERATE}/1 ! 
+                        jpegdec ! 
+                        videoconvert n-threads=6 ! 
+                        video/x-raw, format=I420 ! 
+                        queue max-size-buffers=4 leaky=downstream ! 
+                        x264enc tune=zerolatency bitrate={BITRATE} threads=4 key-int-max=15 intra-refresh=true ! 
+                        video/x-h264, profile=high ! 
+                        rtph264pay name=pay0 pt=96 config-interval=1 mtu=1400 )
+
+      # 多个流配置示例
+      streams: ["hd_stream", "fhd_stream", "4k_stream", "low_res_stream"]
+
+      # 1. 高清流 (1280x720)
+      streams.hd_stream.source_type:    "topic"
+      streams.hd_stream.topic:          "/camera/color/image_raw"
+      streams.hd_stream.mountpoint:     "/hd"
+      streams.hd_stream.compressed:     False
+      streams.hd_stream.is_save:        False
+      streams.hd_stream.qos_depth:      10
+      streams.hd_stream.width:          1280
+      streams.hd_stream.height:         720
+      streams.hd_stream.framerate:      30
+      streams.hd_stream.bitrate:        2000
+
+      # 2. 全高清流 (1920x1080)
+      streams.fhd_stream.source_type:   "topic"
+      streams.fhd_stream.topic:         "/camera/color/image_raw"
+      streams.fhd_stream.mountpoint:    "/fhd"
+      streams.fhd_stream.compressed:    False
+      streams.fhd_stream.is_save:       False
+      streams.fhd_stream.qos_depth:     10
+      streams.fhd_stream.width:         1920
+      streams.fhd_stream.height:        1080
+      streams.fhd_stream.framerate:     30
+      streams.fhd_stream.bitrate:       4000
+
+      # 3. 4K流 (3840x2160) - 高质量
+      streams.4k_stream.source_type:    "camera"
+      streams.4k_stream.device:         "/dev/video0"
+      streams.4k_stream.mountpoint:     "/4k"
+      streams.4k_stream.compressed:     False
+      streams.4k_stream.is_save:        False
+      streams.4k_stream.qos_depth:      10
+      streams.4k_stream.width:          3840
+      streams.4k_stream.height:         2160
+      streams.4k_stream.framerate:      25
+      streams.4k_stream.bitrate:        15000
+
+      # 4. 低分辨率流 (640x480) - 节省带宽
+      streams.low_res_stream.source_type: "camera"
+      streams.low_res_stream.device:      "/dev/video8"
+      streams.low_res_stream.mountpoint:  "/low"
+      streams.low_res_stream.compressed:  False
+      streams.low_res_stream.is_save:     False
+      streams.low_res_stream.qos_depth:   10
+      streams.low_res_stream.width:       640
+      streams.low_res_stream.height:      480
+      streams.low_res_stream.framerate:   15
+      streams.low_res_stream.bitrate:     500
+
+# 常用分辨率参考：
+# 
+# 标清 (SD):
+#   - 640x480 (VGA)
+#   - 720x480 (NTSC)
+#   - 720x576 (PAL)
+#
+# 高清 (HD):
+#   - 1280x720 (720p)
+#   - 1920x1080 (1080p/FHD)
+#
+# 超高清 (UHD):
+#   - 3840x2160 (4K UHD)
+#   - 7680x4320 (8K UHD)
+#
+# 建议码率 (bitrate):
+#   - 640x480: 500-1000 kbps
+#   - 1280x720: 1500-3000 kbps  
+#   - 1920x1080: 3000-6000 kbps
+#   - 3840x2160: 10000-20000 kbps
+#
+# 帧率建议:
+#   - 监控应用: 15-25 fps
+#   - 实时应用: 30 fps
+#   - 高质量: 60 fps

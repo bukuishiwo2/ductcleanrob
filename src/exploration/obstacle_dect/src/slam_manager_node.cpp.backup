@@ -1,0 +1,219 @@
+/**
+ * @file slam_manager_node.cpp
+ * @brief SLAM 管理节点实现
+ */
+
+#include "obstacle_dect/slam_manager_node.hpp"
+
+namespace obstacle_dect {
+
+SlamManagerNode::SlamManagerNode(const rclcpp::NodeOptions& options)
+    : Node("slam_manager_node", options),
+      auto_mode_(false),
+      last_auto_mode_(false),
+      debug_mode_(false),
+      rtabmap_initialized_(false),
+      rtabmap_paused_(false),
+      status_check_rate_(1.0) {
+    
+    // 声明参数
+    declare_parameter("status_check_rate", 1.0);
+    
+    // 获取参数
+    get_parameter("status_check_rate", status_check_rate_);
+    
+    // 创建 QoS
+    auto qos = rclcpp::QoS(rclcpp::KeepLast(10));
+    
+    // 创建订阅
+    robot_control_sub_ = create_subscription<obstacle_dect_msgs::msg::RobotControl>(
+        "/robot/control/robot_control", qos,
+        std::bind(&SlamManagerNode::robotControlCallback, this, std::placeholders::_1));
+    
+    rtabmap_mode_sub_ = create_subscription<std_msgs::msg::Bool>(
+        "/rtabmap_mode", qos,
+        std::bind(&SlamManagerNode::rtabmapModeCallback, this, std::placeholders::_1));
+    
+    // 创建发布
+    slam_status_pub_ = create_publisher<std_msgs::msg::Int32>("/slam/status", qos);
+    
+    // 创建服务客户端
+    rtabmap_reset_client_ = create_client<std_srvs::srv::Empty>("rtabmap/reset");
+    rtabmap_pause_client_ = create_client<std_srvs::srv::Empty>("rtabmap/pause");
+    rtabmap_resume_client_ = create_client<std_srvs::srv::Empty>("rtabmap/resume");
+    odom_reset_client_ = create_client<std_srvs::srv::Empty>("reset_odom");
+    
+    // 创建状态监控定时器
+    status_timer_ = create_wall_timer(
+        std::chrono::milliseconds(static_cast<int>(1000.0 / status_check_rate_)),
+        std::bind(&SlamManagerNode::statusTimerCallback, this));
+    
+    RCLCPP_INFO(get_logger(), "SLAM Manager Node initialized");
+    RCLCPP_INFO(get_logger(), "  - status_check_rate: %.1f Hz", status_check_rate_);
+    RCLCPP_INFO(get_logger(), "  - Note: U-turn RTAB-Map reset is handled by driving_control");
+}
+
+void SlamManagerNode::robotControlCallback(
+    const obstacle_dect_msgs::msg::RobotControl::SharedPtr msg) {
+    
+    debug_mode_ = msg->debug;
+    bool new_auto_mode = msg->auto_mode;
+    
+    // 检测 auto_mode 变化
+    if (new_auto_mode != last_auto_mode_) {
+        RCLCPP_INFO(get_logger(), "Auto mode changed: %s -> %s",
+                    last_auto_mode_ ? "true" : "false",
+                    new_auto_mode ? "true" : "false");
+        
+        if (new_auto_mode) {
+            // 切换到自动模式：启动 RTAB-Map
+            RCLCPP_INFO(get_logger(), "Switching to auto mode, initializing RTAB-Map");
+            initRTABMap();
+        } else {
+            // 切换到手动模式：暂停 RTAB-Map
+            RCLCPP_INFO(get_logger(), "Switching to manual mode, pausing RTAB-Map");
+            pauseRTABMap();
+        }
+        
+        last_auto_mode_ = new_auto_mode;
+    }
+    
+    auto_mode_ = new_auto_mode;
+    
+    // 处理 re_measurement 请求
+    if (msg->re_measurement) {
+        RCLCPP_INFO(get_logger(), "Re-measurement requested, resetting RTAB-Map");
+        resetRTABMap();
+    }
+}
+
+void SlamManagerNode::rtabmapModeCallback(const std_msgs::msg::Bool::SharedPtr msg) {
+    // 只在 debug 模式下响应手动控制
+    if (!debug_mode_) {
+        return;
+    }
+    
+    if (msg->data) {
+        RCLCPP_INFO(get_logger(), "[Debug] Manual RTAB-Map init requested");
+        initRTABMap();
+    } else {
+        RCLCPP_INFO(get_logger(), "[Debug] Manual RTAB-Map pause requested");
+        pauseRTABMap();
+    }
+}
+
+void SlamManagerNode::initRTABMap() {
+    if (rtabmap_initialized_ && !rtabmap_paused_) {
+        RCLCPP_DEBUG(get_logger(), "RTAB-Map already initialized and running");
+        return;
+    }
+    
+    RCLCPP_INFO(get_logger(), "Initializing RTAB-Map...");
+    rtabmapRequest(rtabmap_resume_client_, "rtabmap/resume");
+    
+    rtabmap_initialized_ = true;
+    rtabmap_paused_ = false;
+}
+
+void SlamManagerNode::pauseRTABMap() {
+    if (!rtabmap_initialized_ || rtabmap_paused_) {
+        RCLCPP_DEBUG(get_logger(), "RTAB-Map already paused or not initialized");
+        return;
+    }
+    
+    RCLCPP_INFO(get_logger(), "Pausing RTAB-Map...");
+    rtabmapRequest(rtabmap_pause_client_, "rtabmap/pause");
+    
+    rtabmap_paused_ = true;
+}
+
+void SlamManagerNode::resetRTABMap() {
+    RCLCPP_INFO(get_logger(), "Resetting RTAB-Map (map + odom)...");
+    
+    // 重置地图
+    rtabmapRequest(rtabmap_reset_client_, "rtabmap/reset");
+    
+    // 重置里程计
+    rtabmapRequest(odom_reset_client_, "reset_odom");
+    
+    // 再次重置地图（确保完全重置）
+    rtabmapRequest(rtabmap_reset_client_, "rtabmap/reset");
+    
+    // 如果在自动模式，重置后重新初始化
+    if (auto_mode_) {
+        RCLCPP_INFO(get_logger(), "Re-initializing RTAB-Map after reset");
+        rtabmap_initialized_ = false;
+        rtabmap_paused_ = false;
+        initRTABMap();
+    } else {
+        rtabmap_initialized_ = false;
+        rtabmap_paused_ = true;
+    }
+}
+
+void SlamManagerNode::rtabmapRequest(
+    rclcpp::Client<std_srvs::srv::Empty>::SharedPtr client,
+    const std::string& service_name) {
+    
+    if (!client) {
+        RCLCPP_ERROR(get_logger(), "Service client for '%s' is null", service_name.c_str());
+        return;
+    }
+    
+    // 等待服务可用（最多等待 1 秒）
+    if (!client->wait_for_service(std::chrono::seconds(1))) {
+        RCLCPP_WARN(get_logger(), "Service '%s' not available", service_name.c_str());
+        return;
+    }
+    
+    // 创建请求
+    auto request = std::make_shared<std_srvs::srv::Empty::Request>();
+    
+    // 异步调用服务
+    auto future = client->async_send_request(request);
+    
+    // 等待响应（最多等待 2 秒）
+    if (future.wait_for(std::chrono::seconds(2)) == std::future_status::ready) {
+        RCLCPP_INFO(get_logger(), "Service '%s' called successfully", service_name.c_str());
+    } else {
+        RCLCPP_WARN(get_logger(), "Service '%s' call timeout", service_name.c_str());
+    }
+}
+
+void SlamManagerNode::statusTimerCallback() {
+    // 发布 SLAM 状态
+    std_msgs::msg::Int32 status_msg;
+    
+    if (!rtabmap_initialized_) {
+        status_msg.data = 0;  // 停止
+    } else if (rtabmap_paused_) {
+        status_msg.data = 2;  // 暂停
+    } else {
+        status_msg.data = 1;  // 运行
+    }
+    
+    slam_status_pub_->publish(status_msg);
+    
+    // 调试日志（降低频率）
+    RCLCPP_DEBUG_THROTTLE(get_logger(), *get_clock(), 5000,
+        "SLAM Status: %s, Auto Mode: %s",
+        (status_msg.data == 0 ? "Stopped" : (status_msg.data == 1 ? "Running" : "Paused")),
+        auto_mode_ ? "true" : "false");
+}
+
+}  // namespace obstacle_dect
+
+// ==================== Main 函数 ====================
+
+int main(int argc, char** argv) {
+    rclcpp::init(argc, argv);
+    
+    auto node = std::make_shared<obstacle_dect::SlamManagerNode>();
+    
+    RCLCPP_INFO(node->get_logger(), "SLAM Manager Node started");
+    
+    rclcpp::spin(node);
+    
+    rclcpp::shutdown();
+    return 0;
+}

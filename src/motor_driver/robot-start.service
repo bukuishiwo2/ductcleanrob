@@ -1,0 +1,29 @@
+[Unit]
+Description=ROS 2 Robot Startup Service
+After=network-online.target multi-user.target # 在网络和多用户环境启动后启动
+
+[Service]
+Type=simple
+# 运行 ROS 2 服务的用户 (通常是 orangepi)
+User=root
+# 设置工作目录，如果你的 launch 文件或节点需要访问相对路径资源
+WorkingDirectory=/home/orangepi/ductcleanrob/
+
+# 执行你的启动脚本
+ExecStart=/home/orangepi/ductcleanrob/start_robot.sh
+
+# 进程重启策略
+# on-failure: 如果进程以非零退出码退出，则重启
+# always: 无论退出码如何，始终重启
+# no: 不重启 (默认)
+Restart=on-failure
+# RestartSec: 进程重启前的等待时间 (秒)
+RestartSec=5
+
+# StandardOutput 和 StandardError 可以选择重定向到 journalctl
+StandardOutput=journal
+StandardError=journal
+
+
+[Install]
+WantedBy=multi-user.target # 当系统进入多用户模式时，启用此服务

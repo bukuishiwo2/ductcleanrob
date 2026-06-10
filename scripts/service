@@ -1,0 +1,13 @@
+can0.service
+one-click-mv-service-to-systemd.sh
+robot-aurora-start.service
+robot-aurora-start.sh
+robot-data-upload.service
+robot-data-upload-start.sh
+robot-nav-start.service
+robot-nav-start.sh
+robot-obs-dect.service
+robot-obs-dect.sh
+robot-start.service
+start-robot.sh
+robot-arm.sh

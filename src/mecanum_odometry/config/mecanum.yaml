@@ -1,0 +1,9 @@
+mecanum_drive_controller:
+  ros__parameters:
+    wheels_radius: 0.0635
+    wheel_base: 0.286
+    track_width: 0.30
+    odom_frame_id: "odom"
+    base_frame_id: "base_footprint"
+    enable_odom_tf: false
+    debug: false

@@ -1,0 +1,10 @@
+[Unit]
+Description=Prune ROS2 logs older than 7 days
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/data/ductcleanrob/scripts/ros_log_prune.sh
+
+[Install]
+WantedBy=multi-user.target
